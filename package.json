@@ -1,0 +1,15 @@
+{
+  "name": "winchester-family",
+  "version": "0.1.0",
+  "description": "The Winchester Family — 本地私人聊天模拟器（Supernatural 同人，个人使用）",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/server.js",
+    "build": "node build.mjs",
+    "test": "node test/run-tests.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

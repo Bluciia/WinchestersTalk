@@ -1,0 +1,17 @@
+# Netlify 部署配置
+# 前端发布目录 public（由构建脚本生成，不在 Git 里）
+# 后端 = Netlify Functions（netlify/functions/，不会出现在公开发布目录中）
+
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+  command = "node tools/build-public.mjs"
+
+[functions]
+  node_bundler = "esbuild"
+
+# 静态资源缓存策略：带版本的构建产物可长缓存；这里源码无哈希，用保守策略
+[[headers]]
+  for = "/icon-*.png"
+  [headers.values]
+    Cache-Control = "public, max-age=604800"

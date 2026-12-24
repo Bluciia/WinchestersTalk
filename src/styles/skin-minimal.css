@@ -1,0 +1,126 @@
+/* ============ Skin 03 · Minimal（参考图1/2：现代灰阶 iMessage） ============ */
+body.skin-minimal {
+  --chat-bg: #ffffff;
+  --page-bg: #e8eaee;
+  --accent: #007aff;
+  --accent-soft: rgba(0, 122, 255, 0.1);
+  --header-bg: #ffffff;
+  --header-fg: #1c1c1e;
+  --bubble-out: #8e8e93;
+  --bubble-out-fg: #ffffff;
+  --bubble-out-border: transparent;
+  --bubble-in: #f2f2f4;
+  --bubble-in-fg: #1c1c1e;
+  --bubble-in-border: transparent;
+  --bubble-radius: 21px;
+  --composer-bg: #ffffff;
+  --input-bg: #f2f2f7;
+  --send-bg: #007aff;
+  --send-fg: #ffffff;
+  --text-strong: #1c1c1e;
+  --text-soft: #8e8e93;
+  --border: #e6e6ea;
+  --panel-bg: #ffffff;
+  --sender-sam: #3a6b8f;
+  --sender-dean: #4e7a3a;
+}
+
+body.skin-minimal .faux-statusbar { display: none; }
+
+/* 聊天页：悬浮圆岛头部 */
+body.skin-minimal .chat-screen .chat-header {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  z-index: 6;
+  background: transparent;
+  padding: 10px 12px;
+  pointer-events: none; /* 让消息可以从下面滚过 */
+}
+body.skin-minimal .chat-screen .chat-header > * { pointer-events: auto; }
+
+body.skin-minimal .chat-screen .msg-area-wrap { padding-top: 62px; }
+
+body.skin-minimal .chat-screen .hdr-btn {
+  background: #ffffff;
+  border: none;
+  border-radius: 50%;
+  width: 42px; height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: #1c1c1e;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+}
+body.skin-minimal .chat-screen .hdr-nudge { width: auto; border-radius: 21px; padding: 0 14px; font-size: 13px; }
+
+body.skin-minimal .chat-screen .hdr-center {
+  background: #ffffff;
+  border-radius: 22px;
+  padding: 5px 14px 5px 6px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.12);
+  gap: 8px;
+}
+body.skin-minimal .chat-screen .hdr-avatar { width: 32px; height: 32px; border-radius: 50%; }
+body.skin-minimal .hdr-sub { color: var(--text-soft); }
+
+/* 首页头部保持简洁白底 */
+body.skin-minimal .home-header {
+  background: #ffffff;
+  color: var(--header-fg);
+  border-bottom: 1px solid var(--border);
+}
+
+/* 扁平灰阶气泡 */
+body.skin-minimal .msg-row.other .bubble {
+  background: var(--bubble-in);
+  color: var(--bubble-in-fg);
+  border: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+body.skin-minimal .msg-row.mine .bubble {
+  background: var(--bubble-out);
+  color: var(--bubble-out-fg);
+  border: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+body.skin-minimal .msg-row.mine .msg-meta.tick::after { content: ''; }
+body.skin-minimal .msg-row .avatar { border-radius: 50%; }
+
+body.skin-minimal .typing-bubble {
+  background: var(--bubble-in);
+  border: none;
+}
+
+body.skin-minimal .composer {
+  background: #ffffff;
+  border-top: 1px solid var(--border);
+}
+body.skin-minimal .composer-input {
+  background: var(--input-bg);
+  border-radius: 20px;
+  border: none;
+}
+body.skin-minimal .send-btn {
+  border-radius: 50%;
+  width: 40px; height: 40px;
+  background: var(--send-bg);
+  border: none;
+  box-shadow: 0 3px 10px rgba(0, 122, 255, 0.35);
+}
+body.skin-minimal .send-btn.busy { background: #c7c7cc; box-shadow: none; }
+body.skin-minimal .emoji-btn { color: #8e8e93; }
+
+body.skin-minimal .chat-list { background: #ffffff; }
+body.skin-minimal .chat-item { border-bottom: 1px solid var(--border); }
+body.skin-minimal .chat-item:active { background: #f4f5f7; }
+body.skin-minimal .day-sep { background: rgba(142, 142, 147, 0.12); color: var(--text-soft); }
+body.skin-minimal .messages { background: var(--chat-bg-override, var(--chat-bg)); }
+body.skin-minimal .settings-body { background: #f6f6f8; }
+body.skin-minimal .memory-screen { background: #f6f6f8; }
+body.skin-minimal .settings-screen .chat-header,
+body.skin-minimal .memory-screen .chat-header {
+  background: #f6f6f8;
+  border-bottom: 1px solid var(--border);
+}

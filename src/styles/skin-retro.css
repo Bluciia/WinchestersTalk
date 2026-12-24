@@ -1,0 +1,102 @@
+/* ============ Skin 02 · Retro Messages（参考图4：绿色短信气泡） ============ */
+body.skin-retro {
+  --chat-bg: #cbd3de;
+  --page-bg: #171a14;
+  --accent: #3f8f22;
+  --header-bg: linear-gradient(180deg, #6d8cbb 0%, #4a7bb5 55%, #3b66a0 100%);
+  --header-fg: #ffffff;
+  --bubble-out: linear-gradient(180deg, #a8e87c 0%, #63c53a 55%, #4cb924 100%);
+  --bubble-out-fg: #10240a;
+  --bubble-out-border: #3a8a1c;
+  --bubble-in: linear-gradient(180deg, #ffffff 0%, #e3e6ea 100%);
+  --bubble-in-fg: #1c1c1e;
+  --bubble-in-border: #b6bcc4;
+  --composer-bg: linear-gradient(180deg, #cdd1d8 0%, #b7bbc4 100%);
+  --input-bg: #ffffff;
+  --send-bg: linear-gradient(180deg, #6fd44a 0%, #3fa81e 100%);
+  --send-fg: #ffffff;
+  --text-strong: #22262c;
+  --text-soft: #6a7078;
+  --border: #c0c5cd;
+  --panel-bg: #f5f6f8;
+  --accent-soft: rgba(63, 143, 34, 0.12);
+}
+
+body.skin-retro .faux-statusbar {
+  display: flex;
+  background: linear-gradient(180deg, #2e4a74 0%, #3b66a0 100%);
+  color: #fff;
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+body.skin-retro .fsb-icons { letter-spacing: 2px; font-size: 11px; }
+
+body.skin-retro .chat-header,
+body.skin-retro .home-header {
+  background: var(--header-bg);
+  color: var(--header-fg);
+  border-bottom: 1px solid #2b4a75;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 5px rgba(0, 0, 0, 0.2);
+}
+body.skin-retro .home-title { text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.4); }
+body.skin-retro .home-header .icon-btn { color: #fff; }
+
+body.skin-retro .hdr-btn {
+  background: linear-gradient(180deg, #ffffff 0%, #dce0e6 100%);
+  border: 1px solid #9aa0aa;
+  border-radius: 7px;
+  color: #3d4a5c;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 5px 11px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+body.skin-retro .hdr-btn:active { background: linear-gradient(180deg, #d5d9df 0%, #eef0f3 100%); }
+body.skin-retro .hdr-title { text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.35); }
+body.skin-retro .hdr-sub { text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.3); }
+
+/* 绿色出站气泡 */
+body.skin-retro .msg-row.other .bubble {
+  background: var(--bubble-in);
+  color: var(--bubble-in-fg);
+  border: 1px solid var(--bubble-in-border);
+  border-bottom-left-radius: 5px;
+  box-shadow: 0 1px 2px rgba(30, 36, 46, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+body.skin-retro .msg-row.mine .bubble {
+  background: var(--bubble-out);
+  color: var(--bubble-out-fg);
+  border: 1px solid var(--bubble-out-border);
+  border-bottom-right-radius: 5px;
+  box-shadow: 0 1px 3px rgba(24, 42, 16, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+body.skin-retro .msg-row.mine .msg-meta.tick::after { content: ' Read'; }
+
+body.skin-retro .typing-bubble {
+  background: var(--bubble-in);
+  border: 1px solid var(--bubble-in-border);
+  border-bottom-left-radius: 5px;
+}
+
+body.skin-retro .composer {
+  background: var(--composer-bg);
+  border-top: 1px solid #9aa0aa;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+body.skin-retro .composer-input {
+  border: 1px solid #a7adb7;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.09), 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+body.skin-retro .send-btn {
+  border: 1px solid #2c7a12;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  font-weight: 700;
+}
+body.skin-retro .send-btn.busy { background: linear-gradient(180deg, #9aa0a8, #7d838c); border-color: #5f656d; }
+body.skin-retro .emoji-btn { color: #4a5058; }
+
+body.skin-retro .chat-list { background: #ffffff; }
+body.skin-retro .chat-item { border-bottom: 1px solid #e2e4e8; }
+body.skin-retro .day-sep { background: rgba(90, 102, 120, 0.18); color: #464e58; }
+body.skin-retro .messages { background: var(--chat-bg-override, var(--chat-bg)); }
+body.skin-retro .settings-body { background: #e9ebef; }
+body.skin-retro .memory-screen { background: #e9ebef; }
