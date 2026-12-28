@@ -71,7 +71,10 @@ export async function runSelfTestMode(appEl) {
     const sys = buildSystemPrompt({
       mode: 'group',
       canon: getCanon(),
-      memories: [{ content: '她期中考试进步了', sourceChat: 'sam', createdAt: Date.now(), importance: 4, people: ['user'] }],
+      memories: [
+        { content: '她期中考试进步了', sourceChat: 'group', scope: 'shared', createdAt: Date.now(), importance: 4, people: ['user'] },
+        { content: '只告诉Sam的秘密情报', sourceChat: 'sam', scope: 'sam', createdAt: Date.now(), importance: 5 },
+      ],
       summary: '',
       trigger: { kind: 'user' },
       allowedSpeakers: ['sam', 'dean'],
@@ -80,8 +83,9 @@ export async function runSelfTestMode(appEl) {
     assert(sys.includes('Winchester Family'), '缺少群聊场景');
     assert(sys.includes('speaker'), '缺少 JSON 输出格式说明');
     assert(sys.includes('emoji 使用规则'), '缺少 emoji 使用规则');
-    assert(sys.includes('她期中考试进步了'), '缺少记忆注入');
-    assert(sys.includes('Sam 私聊'), '缺少记忆来源标注');
+    assert(sys.includes('她期中考试进步了'), '缺少共享记忆注入');
+    assert(!sys.includes('只告诉Sam的秘密情报'), '私密记忆泄漏进了群聊提示词');
+    assert(sys.includes('你们自己的生活'), '缺少人物独立性段落');
     return `${sys.length} 字符`;
   }));
 

@@ -1,5 +1,26 @@
 // DOM 构建与通用 UI 组件：h() / toast / modal / confirm / 图标 / 头像 / 时间格式化
 
+// ---------- 底部操作面板（移动端友好：消息点击菜单） ----------
+export function actionSheet({ title, items, onCancel }) {
+  const mask = h('div', { class: 'sheet-mask' });
+  const sheet = h('div', { class: 'action-sheet' }, [
+    title ? h('div', { class: 'sheet-title' }, [title]) : null,
+    ...items.map((it) => h('button', {
+      class: `sheet-item ${it.danger ? 'danger' : ''}`,
+      disabled: it.disabled ? true : false,
+      onclick: () => {
+        mask.remove();
+        if (it.onClick) it.onClick();
+      },
+    }, [it.label])),
+    h('button', { class: 'sheet-item sheet-cancel', onclick: () => { mask.remove(); if (onCancel) onCancel(); } }, ['取消']),
+  ]);
+  mask.append(sheet);
+  mask.addEventListener('click', (e) => { if (e.target === mask) { mask.remove(); if (onCancel) onCancel(); } });
+  document.body.append(mask);
+  return mask;
+}
+
 export function h(tag, attrs = {}, children = []) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {

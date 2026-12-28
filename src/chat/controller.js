@@ -1,5 +1,5 @@
 // 聊天控制器：发送 → 上下文构建 → API 调用 → 流式渲染 → 落库 → 记忆/摘要
-import { getMessages, addMessage, del } from '../storage/repository.js';
+import { getMessages, addMessage, updateMessage, del } from '../storage/repository.js';
 import { getSettings, getChatMeta, updateChatMeta } from '../settings/state.js';
 import { buildRoundContext } from './prompt.js';
 import { parseGroupMessages, splitPrivateMessages } from './parse.js';
@@ -7,6 +7,7 @@ import { streamChat } from './response.js';
 import { pickMemories } from '../memory/store.js';
 import { maybeExtract } from '../memory/extract.js';
 import { maybeSummarize } from '../memory/summary.js';
+import { recordAutoTopic } from './autochat-meta.js';
 
 // ---------- 事件 ----------
 const listeners = new Set();
@@ -57,8 +58,95 @@ export async function sendUserMessage(chatId, text) {
     status: 'ok',
   });
   emit('message-added', { chatId, message: msg });
+  updateChatMeta(chatId, { lastUserTs: msg.ts }).catch(() => {});
   runRound(chatId, { kind: 'user', text: content, userMsgId: msg.id }).catch(() => {});
   return { ok: true, message: msg };
+}
+
+// ---------- 消息管理（第二阶段） ----------
+export async function editMessage(chatId, messageId, newContent, { regenerateAfter = false } = {}) {
+  const msgs = await getMessages(chatId);
+  const msg = msgs.find((m) => m.id === messageId);
+  if (!msg) return { ok: false, error: '消息不存在' };
+  const content = String(newContent || '').trim();
+  if (!content) return { ok: false, error: '内容不能为空' };
+  msg.content = content;
+  msg.editedAt = Date.now();
+  await updateMessage(msg);
+  emit('message-updated', { chatId, message: msg });
+  if (regenerateAfter) {
+    await removeMessagesAfter(chatId, messageId, { inclusive: false });
+    // 以这条消息为起点重新生成
+    if (msg.speaker === 'user') {
+      runRound(chatId, { kind: 'user', text: msg.content, userMsgId: msg.id }).catch(() => {});
+    } else {
+      regenerateFromMessage(chatId, messageId).catch(() => {});
+    }
+  }
+  return { ok: true, message: msg };
+}
+
+export async function deleteMessageById(chatId, messageId) {
+  const msgs = await getMessages(chatId);
+  const msg = msgs.find((m) => m.id === messageId);
+  if (!msg) return { ok: false, error: '消息不存在' };
+  await del('messages', msg.id);
+  emit('message-removed', { chatId, id: msg.id });
+  return { ok: true };
+}
+
+// 撤回/隐藏：不进后续上下文，界面显示「已撤回」
+export async function setMessageHidden(chatId, messageId, hidden) {
+  const msgs = await getMessages(chatId);
+  const msg = msgs.find((m) => m.id === messageId);
+  if (!msg) return { ok: false, error: '消息不存在' };
+  msg.meta = { ...(msg.meta || {}), hidden: Boolean(hidden) };
+  await updateMessage(msg);
+  emit('message-updated', { chatId, message: msg });
+  return { ok: true, message: msg };
+}
+
+async function removeMessagesAfter(chatId, messageId, { inclusive }) {
+  const msgs = await getMessages(chatId);
+  const idx = msgs.findIndex((m) => m.id === messageId);
+  if (idx === -1) return [];
+  const doomed = msgs.slice(inclusive ? idx : idx + 1);
+  for (const m of doomed) {
+    await del('messages', m.id);
+    emit('message-removed', { chatId, id: m.id });
+  }
+  return doomed;
+}
+
+// 重新生成：删掉这条 AI 消息（及其后到下一条用户消息前的同轮消息），用之前的用户消息重跑
+export async function regenerateFromMessage(chatId, messageId) {
+  if (pending.has(chatId)) return { ok: false, error: '正在回复中，稍候再试' };
+  const msgs = await getMessages(chatId);
+  const idx = msgs.findIndex((m) => m.id === messageId);
+  if (idx === -1) return { ok: false, error: '消息不存在' };
+  const msg = msgs[idx];
+  if (msg.speaker !== 'sam' && msg.speaker !== 'dean') {
+    return { ok: false, error: '只能重新生成 Sam / Dean 的消息' };
+  }
+  // 往前找最近的用户消息
+  let userIdx = -1;
+  for (let i = idx - 1; i >= 0; i--) {
+    if (msgs[i].speaker === 'user' && !msgs[i].meta?.hidden) { userIdx = i; break; }
+  }
+  if (userIdx === -1) return { ok: false, error: '找不到这条回复对应的用户消息' };
+  // 删除从这条 AI 消息到下一条用户消息之前的所有消息
+  let end = idx;
+  for (let i = idx; i < msgs.length; i++) {
+    if (i > idx && msgs[i].speaker === 'user') break;
+    end = i;
+  }
+  for (let i = end; i >= idx; i--) {
+    await del('messages', msgs[i].id);
+    emit('message-removed', { chatId, id: msgs[i].id });
+  }
+  const userMsg = msgs[userIdx];
+  runRound(chatId, { kind: 'user', text: userMsg.content, userMsgId: userMsg.id, regenerate: true }).catch(() => {});
+  return { ok: true };
 }
 
 export function nudge(chatId) {
@@ -98,24 +186,39 @@ export async function retryRound(chatId) {
   return { ok: true };
 }
 
-async function runRound(chatId, trigger) {
+export async function runRound(chatId, trigger) {
   const settings = getSettings();
   const ac = new AbortController();
   pending.set(chatId, ac);
   emit('round-start', { chatId });
   const isGroup = chatId === 'group';
+  // 记忆可见范围：群聊只见共享记忆；私聊见共享 + 该角色私密
+  const viewer = isGroup ? 'group' : chatId;
   try {
     const recent = await getMessages(chatId);
     const contextText = recent
-      .filter((m) => m.speaker !== 'system')
+      .filter((m) => m.speaker !== 'system' && !m.meta?.hidden)
       .slice(-6)
       .map((m) => m.content)
       .join(' ');
     const memories = await pickMemories(
       (trigger.kind === 'user' ? `${trigger.text} ${contextText}` : contextText),
       settings.advanced.memoryTopK || 10,
+      viewer,
     );
     const ctx = await buildRoundContext({ chatId, trigger, memories, recentMessages: recent });
+
+    // 调度决定这轮谁都不回（闲聊短句小概率）：本地跳过 API，给系统提示（不伪造回复）
+    if (isGroup && Array.isArray(ctx.allowedSpeakers) && ctx.allowedSpeakers.length === 0) {
+      const hint = await addMessage({
+        chatId, speaker: 'system', status: 'info',
+        content: '（他们俩这会儿没接上话——可能在忙。再发一条，或点右上角 🎲 让他们聊聊）',
+        ts: Date.now(),
+      });
+      emit('message-added', { chatId, message: hint });
+      emit('round-end', { chatId, ok: true, count: 0, skipped: true });
+      return;
+    }
 
     const roundMsgs = [];
 
@@ -192,6 +295,10 @@ async function runRound(chatId, trigger) {
     }
 
     emit('round-end', { chatId, ok: true, count: roundMsgs.length });
+    // 主动/手动双人聊天：记录话题用于冷却
+    if ((trigger.kind === 'auto' || trigger.kind === 'nudge') && roundMsgs.length) {
+      recordAutoTopic(roundMsgs[0].content).catch(() => {});
+    }
 
     // 后台任务：记忆提取 + 滚动摘要（失败不影响聊天）
     const exchange = trigger.kind === 'user'

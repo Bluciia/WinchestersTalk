@@ -1,11 +1,11 @@
-// 家庭记忆管理：查看 / 添加 / 编辑 / 删除 / 置顶 / 筛选 / 来源展示
+// 家庭记忆管理：查看 / 添加 / 编辑 / 删除 / 置顶 / 筛选 / 来源与可见范围
 import { h, toast, confirmDialog, modal, fmtFull } from './ui.js';
-import { listMemories, addMemory, updateMemory, deleteMemory, memoryStats, sourceLabel } from '../memory/store.js';
+import { listMemories, addMemory, updateMemory, deleteMemory, memoryStats, sourceLabel, scopeLabel, memoryScopeOf } from '../memory/store.js';
 import { navigate } from '../router.js';
 
 const PEOPLE_LABELS = { user: '我', sam: 'Sam', dean: 'Dean' };
 
-let filterState = { source: '', search: '', pinnedOnly: false, minImportance: 0 };
+let filterState = { source: '', search: '', pinnedOnly: false, minImportance: 0, scope: '' };
 
 function peopleText(m) {
   const arr = (m.people || []).map((p) => PEOPLE_LABELS[p] || p);
@@ -29,6 +29,12 @@ function editModal(mem, onSaved) {
     h('option', { value: 'sam', selected: mem?.sourceChat === 'sam' }, ['来自 Sam 私聊']),
     h('option', { value: 'dean', selected: mem?.sourceChat === 'dean' }, ['来自 Dean 私聊']),
   ]);
+  const currentScope = mem ? memoryScopeOf(mem) : 'shared';
+  const scope = h('select', { class: 'input' }, [
+    h('option', { value: 'shared', selected: currentScope === 'shared' }, ['三人共享（群里也能提起）']),
+    h('option', { value: 'sam', selected: currentScope === 'sam' }, ['仅 Sam 知道（私密）']),
+    h('option', { value: 'dean', selected: currentScope === 'dean' }, ['仅 Dean 知道（私密）']),
+  ]);
   const people = h('input', { class: 'input', type: 'text', value: (mem?.people || []).join(','), placeholder: '相关人物，逗号分隔：user,sam,dean' });
   const pinned = h('input', { type: 'checkbox', id: 'mem-pinned' });
   pinned.checked = Boolean(mem?.pinned);
@@ -39,6 +45,7 @@ function editModal(mem, onSaved) {
       h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['重要度']), importance]),
       h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['来源']), source]),
     ]),
+    h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['谁知道这件事']), scope]),
     h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['相关人物']), people]),
     h('label', { class: 'check-row' }, [pinned, h('span', {}, ['重要记忆（置顶，每次对话都会参考）'])]),
   ]);
@@ -58,6 +65,7 @@ function editModal(mem, onSaved) {
             content: text,
             importance: Number(importance.value) || 3,
             sourceChat: source.value,
+            scope: scope.value,
             people: people.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
             pinned: pinned.checked,
           };
@@ -79,6 +87,7 @@ async function renderList(wrap) {
       search: filterState.search || undefined,
       pinnedOnly: filterState.pinnedOnly || undefined,
       minImportance: filterState.minImportance || undefined,
+      scope: filterState.scope || undefined,
     }),
     memoryStats(),
   ]);
@@ -96,10 +105,12 @@ async function renderList(wrap) {
   }
 
   for (const m of memories) {
+    const scope = memoryScopeOf(m);
     wrap.append(h('div', { class: `mem-card ${m.pinned ? 'pinned' : ''}` }, [
       h('div', { class: 'mem-content' }, [m.content]),
       h('div', { class: 'mem-meta' }, [
         h('span', { class: 'mem-src' }, [sourceLabel(m.sourceChat)]),
+        h('span', { class: scope === 'shared' ? 'mem-scope-shared' : 'mem-scope-private' }, [scopeLabel(scope)]),
         h('span', {}, [fmtFull(m.createdAt)]),
         h('span', { class: 'mem-imp' }, [importanceStars(m.importance)]),
         peopleText(m) ? h('span', {}, [peopleText(m)]) : null,
@@ -142,6 +153,15 @@ export function renderMemoryView(container) {
     h('option', { value: 'manual' }, ['手动添加']),
   ]);
   const pinnedCheck = h('input', { type: 'checkbox', id: 'pinned-only', onchange: () => { filterState.pinnedOnly = pinnedCheck.checked; renderList(listWrap); } });
+  const scopeSelect = h('select', {
+    class: 'input mem-filter',
+    onchange: () => { filterState.scope = scopeSelect.value; renderList(listWrap); },
+  }, [
+    h('option', { value: '' }, ['全部可见范围']),
+    h('option', { value: 'shared' }, ['三人共享']),
+    h('option', { value: 'sam' }, ['仅 Sam 知道']),
+    h('option', { value: 'dean' }, ['仅 Dean 知道']),
+  ]);
 
   container.append(h('div', { class: 'screen memory-screen' }, [
     h('header', { class: 'chat-header' }, [
@@ -150,7 +170,7 @@ export function renderMemoryView(container) {
         h('span', { class: 'back-label' }, ['返回']),
       ]),
       h('div', { class: 'hdr-center' }, [
-        h('div', { class: 'hdr-texts' }, [h('div', { class: 'hdr-title' }, ['家庭共同记忆'])]),
+        h('div', { class: 'hdr-texts' }, [h('div', { class: 'hdr-title' }, ['家庭记忆'])]),
       ]),
       h('div', { class: 'hdr-right' }, [
         h('button', { class: 'hdr-btn', title: '添加记忆', onclick: () => editModal(null, () => renderList(listWrap)) }, ['＋ 添加']),
@@ -158,9 +178,9 @@ export function renderMemoryView(container) {
     ]),
     h('main', { class: 'settings-body mem-body' }, [
       h('div', { class: 'settings-note' }, [
-        '这些记忆在群聊和两个私聊之间共享，Sam 和 Dean 都能想起。来源决定他们提起时的分寸。',
+        '可见范围规则：群聊产生和手动添加的记忆三人共享；Sam / Dean 私聊里说的事默认只有本人知道（不会漏给另一位或群聊）。任何一条都可以在这里改成共享或私密。',
       ]),
-      h('div', { class: 'mem-toolbar' }, [searchInput, sourceSelect, h('label', { class: 'check-row small' }, [pinnedCheck, h('span', {}, ['只看置顶'])])]),
+      h('div', { class: 'mem-toolbar' }, [searchInput, sourceSelect, scopeSelect, h('label', { class: 'check-row small' }, [pinnedCheck, h('span', {}, ['只看置顶'])])]),
       listWrap,
     ]),
   ]));

@@ -6,6 +6,8 @@ import { navigate, reload } from '../router.js';
 import { exportAll, importAll, wipeAll, deleteMessagesOfChat, getMessages } from '../storage/repository.js';
 import { updateChatMeta } from '../settings/state.js';
 import { getApiBase, setApiBase, apiUrl, EXPECTED_SERVER_VERSION, getAccessToken, setAccessToken, apiHeaders } from '../config.js';
+import { autoChatStatus } from '../chat/autochat-meta.js';
+import { maybeSummarize } from '../memory/summary.js';
 
 const SUBTITLES = {
   profile: '👤 用户资料',
@@ -13,6 +15,7 @@ const SUBTITLES = {
   avatars: '🖼️ 头像',
   appearance: '🎨 外观与皮肤',
   api: '🔌 AI 服务商',
+  proactive: '🌙 主动聊天',
   data: '💾 数据管理',
   advanced: '⚙️ 高级设置',
 };
@@ -73,6 +76,7 @@ export function renderSettingsHub(container) {
   const skinNames = { 'classic-ios': 'Classic iOS', retro: 'Retro Messages', minimal: 'Minimal' };
   items[3].right = skinNames[s.appearance.skin] || s.appearance.skin;
   items[4].right = s.apiPrefs.provider;
+  items[5].right = s.proactive?.enabled ? '已开启' : '已关闭';
 
   const list = h('div', { class: 'settings-list' }, items.map((it) => h('div', {
     class: 'settings-item',
@@ -618,6 +622,72 @@ export async function renderApiSettings(container) {
   settingsShell(container, 'api', body);
 }
 
+// ---------- 主动聊天 ----------
+export function renderProactiveSettings(container) {
+  const s = getSettings();
+  const p = s.proactive || {};
+  const enabledCheck = h('input', { type: 'checkbox', id: 'proactive-enabled' });
+  enabledCheck.checked = Boolean(p.enabled);
+  const freqSelect = h('select', { class: 'input' }, [
+    h('option', { value: 'low', selected: p.frequency === 'low' }, ['低（约每 6 小时一次机会）']),
+    h('option', { value: 'medium', selected: p.frequency === 'medium' || !p.frequency }, ['中（约每 3 小时一次机会）']),
+    h('option', { value: 'high', selected: p.frequency === 'high' }, ['高（约每 1 小时一次机会）']),
+  ]);
+  const qs = h('input', { class: 'input', type: 'number', min: '0', max: '23', value: String(p.quietStart ?? 23) });
+  const qe = h('input', { class: 'input', type: 'number', min: '0', max: '23', value: String(p.quietEnd ?? 8) });
+  const maxMsgs = h('input', { class: 'input', type: 'number', min: '2', max: '6', value: String(p.maxMessages ?? 4) });
+
+  const statusBox = h('div', { class: 'settings-note' }, ['']);
+  const refreshStatus = () => {
+    const st = autoChatStatus();
+    const last = st.lastAutoTs ? fmtFull(st.lastAutoTs) : '还没有过';
+    const topics = st.topics.length ? st.topics.map((t) => t.topic.slice(0, 18)).join('；') : '（无）';
+    statusBox.textContent = `上次主动聊天：${last}｜最近话题：${topics}\n机制：页面打开且可见时，每分钟检查一次条件（开关/频率/安静时段/用户最近是否说话），全部满足才会调用一次 API——不会后台刷屏，也不会因为你打开网页就无限冒消息。`;
+    statusBox.style.whiteSpace = 'pre-line';
+  };
+  refreshStatus();
+
+  const body = h('div', {}, [
+    h('div', { class: 'settings-note' }, [
+      '开启后，Sam 和 Dean 会在符合条件时自己在群里聊几句（聊他们自己的事、家务安排、或跟进你提过的事），不消耗你的注意力，也不会打扰你说话。手动触发随时可用：群聊右上角「🎲 聊聊」。',
+    ]),
+    h('label', { class: 'check-row' }, [enabledCheck, h('span', {}, ['启用自动主动聊天'])]),
+    field('频率', freqSelect, '满足其他条件时，两次主动聊天之间的最小间隔'),
+    h('div', { class: 'field-row' }, [
+      field('安静时段开始（时）', qs),
+      field('安静时段结束（时）', qe),
+    ]),
+    field('单次最大消息数', maxMsgs, '一次主动聊天最多几条消息，聊完自然收尾'),
+    h('div', { class: 'save-bar' }, [
+      h('button', {
+        class: 'btn',
+        onclick: async () => {
+          toast('让他们现在聊一轮…');
+          const { triggerAutoNow } = await import('../chat/autochat.js');
+          triggerAutoNow();
+          setTimeout(refreshStatus, 4000);
+        },
+      }, ['现在聊一轮（立即触发）']),
+      h('button', {
+        class: 'btn btn-primary',
+        onclick: async () => {
+          await saveSettings({ proactive: {
+            enabled: enabledCheck.checked,
+            frequency: freqSelect.value,
+            quietStart: Number(qs.value) || 0,
+            quietEnd: Number(qe.value) || 0,
+            maxMessages: Number(maxMsgs.value) || 4,
+          } });
+          refreshStatus();
+          toast('已保存', 'ok');
+        },
+      }, ['保存']),
+    ]),
+    statusBox,
+  ]);
+  settingsShell(container, 'proactive', body);
+}
+
 // ---------- 数据管理 ----------
 export function renderDataSettings(container) {
   const exportBtn = h('button', { class: 'btn' }, [h('span', { class: 'btn-ic' }, [icon('export', 16)]), '导出全部数据（JSON）']);
@@ -661,6 +731,17 @@ export function renderDataSettings(container) {
         toast(`已清空 ${label}`, 'ok');
       },
     }, [`清空 ${label}`])),
+    h('div', { class: 'section-title' }, ['重建对话摘要（删除/编辑大量消息后使用）']),
+    h('div', { class: 'field-hint' }, ['删除消息不会自动改写已生成的摘要。如果你删改了很多历史消息，点这里按当前记录重新生成摘要，让 AI 的上下文与实际历史一致。']),
+    ...[['group', '群聊'], ['sam', 'Sam 私聊'], ['dean', 'Dean 私聊']].map(([chatId, label]) => h('button', {
+      class: 'btn',
+      onclick: async () => {
+        toast(`正在重建 ${label} 摘要…`);
+        await updateChatMeta(chatId, { summary: '', summarizedCount: 0 });
+        const r = await maybeSummarize(chatId);
+        toast(r ? `${label} 摘要已重建` : `${label} 消息量还不多，暂不需要摘要`, 'ok');
+      },
+    }, [`重建 ${label} 摘要`])),
   ]);
 
   const wipeBtn = h('button', { class: 'btn btn-danger' }, ['删除全部本地数据']);
@@ -728,6 +809,7 @@ export const SETTINGS_VIEWS = {
   avatars: renderAvatarSettings,
   appearance: renderAppearanceSettings,
   api: renderApiSettings,
+  proactive: renderProactiveSettings,
   data: renderDataSettings,
   advanced: renderAdvancedSettings,
 };

@@ -1,9 +1,13 @@
 // 聊天窗口：消息渲染 / 流式气泡 / 输入区 / 表情 / 正在输入 / 滚动位置
-import { h, avatarEl, avatarSrc, icon, fmtTime, toast } from './ui.js';
+import { h, avatarEl, avatarSrc, icon, fmtTime, fmtFull, toast, modal, confirmDialog, actionSheet } from './ui.js';
 import { getSettings, getChatMeta, updateChatMeta } from '../settings/state.js';
 import { getMessages } from '../storage/repository.js';
-import { onControllerEvent, sendUserMessage, nudge, cancelRound, retryRound, isPending, setActiveChat } from '../chat/controller.js';
+import {
+  onControllerEvent, sendUserMessage, nudge, cancelRound, retryRound, isPending, setActiveChat,
+  editMessage, deleteMessageById, setMessageHidden, regenerateFromMessage,
+} from '../chat/controller.js';
 import { navigate } from '../router.js';
+import { speakerName } from '../chat/canon.js';
 import { EMOJI_GROUPS } from './emoji.js';
 
 const scrollPos = new Map(); // chatId -> scrollTop
@@ -60,14 +64,103 @@ function renderMessageEl(m, chatId) {
   }
   const mine = m.speaker === 'user';
   const isGroup = chatId === 'group';
+  const hidden = Boolean(m.meta?.hidden);
   const stack = h('div', { class: 'msg-stack' });
   if (!mine && isGroup) stack.append(h('div', { class: 'msg-sender' }, [speakerLabel(m.speaker)]));
-  stack.append(h('div', { class: 'bubble' }, [m.content]));
-  stack.append(h('div', { class: `msg-meta ${mine ? 'tick' : ''}` }, [fmtTime(m.ts)]));
+  stack.append(h('div', {
+    class: `bubble ${hidden ? 'bubble-hidden' : ''}`,
+    onclick: () => openMessageMenu(m, chatId),
+  }, [hidden ? `${speakerName(m.speaker)}撤回了一条消息` : m.content]));
+  stack.append(h('div', { class: `msg-meta ${mine ? 'tick' : ''}` }, [
+    `${fmtTime(m.ts)}${m.editedAt ? ' · 已编辑' : ''}`,
+  ]));
   const row = h('div', { class: `msg-row ${mine ? 'mine' : 'other'} sp-${m.speaker}`, dataset: { id: m.id } });
   if (!mine && isGroup) row.append(avatarEl(m.speaker, 34));
   row.append(stack);
   return row;
+}
+
+// 消息操作菜单（第二阶段：复制/信息/编辑/撤回/删除/重新生成）
+function openMessageMenu(m, chatId) {
+  if (!view) return;
+  const isAI = m.speaker === 'sam' || m.speaker === 'dean';
+  const hidden = Boolean(m.meta?.hidden);
+  actionSheet({
+    title: `${speakerName(m.speaker)} · ${fmtFull(m.ts)}`,
+    items: [
+      {
+        label: '复制内容',
+        onClick: async () => {
+          try {
+            await navigator.clipboard.writeText(m.content);
+            toast('已复制', 'ok');
+          } catch {
+            toast('复制失败（浏览器限制）', 'warn');
+          }
+        },
+      },
+      {
+        label: '编辑',
+        onClick: () => openEditMessage(m, chatId),
+      },
+      {
+        label: hidden ? '取消撤回（恢复显示）' : '撤回（对 AI 隐藏）',
+        onClick: async () => {
+          await setMessageHidden(chatId, m.id, !hidden);
+        },
+      },
+      {
+        label: '删除这条消息',
+        danger: true,
+        onClick: async () => {
+          const ok = await confirmDialog('删除这条消息？上下文将不再包含它（已生成的记忆和摘要不受影响，可在记忆页清理）。', { danger: true, okLabel: '删除' });
+          if (ok) await deleteMessageById(chatId, m.id);
+        },
+      },
+      {
+        label: '重新生成回复',
+        disabled: !isAI,
+        onClick: async () => {
+          const r = await regenerateFromMessage(chatId, m.id);
+          if (r && !r.ok && r.error) toast(r.error, 'warn');
+        },
+      },
+    ],
+  });
+}
+
+function openEditMessage(m, chatId) {
+  const ta = h('textarea', { class: 'input', rows: 3 }, [m.content]);
+  const editResult = h('div', { class: 'test-result' }, ['']);
+  modal({
+    title: '编辑消息',
+    body: h('div', { class: 'mem-form' }, [
+      ta,
+      h('div', { class: 'field-hint' }, ['「重新生成」会删除这条之后的所有 AI 回复并重新生成；「仅保存」只改文字，不动其他消息。']),
+      editResult,
+    ]),
+    actions: [
+      { label: '取消' },
+      {
+        label: '仅保存',
+        class: 'btn-primary',
+        onClick: async () => {
+          const r = await editMessage(chatId, m.id, ta.value, { regenerateAfter: false });
+          if (!r.ok) toast(r.error, 'error');
+          return true; // 保持弹窗
+        },
+      },
+      {
+        label: '保存并重新生成',
+        class: 'btn-primary',
+        onClick: async () => {
+          const r = await editMessage(chatId, m.id, ta.value, { regenerateAfter: true });
+          if (!r.ok) toast(r.error, 'error');
+        },
+      },
+    ],
+  });
+  setTimeout(() => ta.focus(), 50);
 }
 
 // 流式私聊的临时气泡
@@ -294,7 +387,10 @@ export async function renderChatView(container, chatId) {
     if (ev.chatId !== chatId) return;
     if (ev.type === 'typing') setTyping(ev.speaker);
     else if (ev.type === 'message-added') appendMessage(ev.message);
-    else if (ev.type === 'message-removed') {
+    else if (ev.type === 'message-updated') {
+      const el = view?.msgArea.querySelector(`[data-id="${ev.message?.id}"]`);
+      if (el) el.replaceWith(renderMessageEl(ev.message, chatId));
+    } else if (ev.type === 'message-removed') {
       view?.msgArea.querySelector(`[data-id="${ev.id}"]`)?.remove();
     }
     else if (ev.type === 'stream-delta') {

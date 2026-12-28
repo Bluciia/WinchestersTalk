@@ -254,6 +254,102 @@ async function main() {
     })()`);
     record('场景8: 导出数据不含 Key', exportCheck === 'clean');
 
+    // ---- 场景 9（第二阶段）：消息管理 ----
+    const msgMgmt = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const db = await import('/src/storage/db.js');
+        const SECRET = 'e2e消息管理测试' + Date.now();
+        // 造三条消息：user → sam → dean
+        const u = await db.addMessage({ chatId: 'group', speaker: 'user', content: SECRET + '问题', ts: Date.now(), status: 'ok' });
+        const s1 = await db.addMessage({ chatId: 'group', speaker: 'sam', content: SECRET + '旧回复A', ts: Date.now() + 1, status: 'ok' });
+        // 1) 编辑（仅保存）
+        const er = await c.editMessage('group', s1.id, SECRET + '编辑后的回复');
+        if (!er.ok) return 'FAIL-edit:' + er.error;
+        const after = await db.getMessages('group');
+        if (!after.some(m => m.id === s1.id && m.content.includes('编辑后的回复'))) return 'FAIL-edit-persist';
+        // 2) 隐藏 → 上下文排除
+        await c.setMessageHidden('group', u.id, true);
+        const { buildRoundContext } = await import('/src/chat/prompt.js');
+        const ctx = await buildRoundContext({ chatId: 'group', trigger: { kind: 'nudge' }, memories: [], recentMessages: await db.getMessages('group') });
+        if (ctx.transcript.some(m => (m.content || '').includes(SECRET + '问题'))) return 'FAIL-hidden-in-context';
+        await c.setMessageHidden('group', u.id, false);
+        // 3) 重新生成：删旧 AI 回复并重跑（mock group-model 返回 第一条/第二条）
+        const rr = await c.regenerateFromMessage('group', s1.id);
+        if (!rr.ok) return 'FAIL-regen:' + rr.error;
+        await new Promise(r => setTimeout(r, 6000));
+        const msgs2 = await db.getMessages('group');
+        if (msgs2.some(m => m.content === SECRET + '旧回复A')) return 'FAIL-regen-old-kept';
+        const hasNew = msgs2.filter(m => m.speaker === 'sam' || m.speaker === 'dean').length;
+        // 4) 删除
+        const lastAi = [...msgs2].reverse().find(m => m.speaker === 'sam' || m.speaker === 'dean');
+        await c.deleteMessageById('group', lastAi.id);
+        const msgs3 = await db.getMessages('group');
+        if (msgs3.some(m => m.id === lastAi.id)) return 'FAIL-delete';
+        return 'OK:' + hasNew;
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    record('场景9: 编辑/隐藏/重新生成/删除消息', String(msgMgmt).startsWith('OK'), String(msgMgmt).slice(0, 60));
+
+    // ---- 场景 10（第二阶段）：私聊记忆隐私 ----
+    const privacy = await text(`(async () => {
+      try {
+        const store = await import('/src/memory/store.js');
+        const { buildSystemPrompt } = await import('/src/chat/prompt.js');
+        const { loadCanon } = await import('/src/chat/canon.js');
+        await loadCanon();
+        const { getCanon } = await import('/src/chat/canon.js');
+        const SECRET = 'e2e隐私测试' + Date.now();
+        const mem = await store.addMemory({ content: SECRET + '：只告诉Sam的秘密', sourceChat: 'sam', importance: 5 });
+        const memories = await store.listMemories({});
+        const mk = (mode) => buildSystemPrompt({ mode, canon: getCanon(), memories, summary: '', trigger: { kind: 'user' }, allowedSpeakers: mode === 'group' ? ['sam', 'dean'] : [mode] });
+        const groupSys = mk('group');
+        const samSys = mk('sam');
+        const deanSys = mk('dean');
+        if (groupSys.includes(SECRET)) return 'LEAK-GROUP';
+        if (deanSys.includes(SECRET)) return 'LEAK-DEAN';
+        if (!samSys.includes(SECRET)) return 'MISSING-SAM';
+        // 手动改为共享 → 群聊可见
+        await store.updateMemory(mem.id, { scope: 'shared' });
+        const memories2 = await store.listMemories({});
+        const groupSys2 = buildSystemPrompt({ mode: 'group', canon: getCanon(), memories: memories2, summary: '', trigger: { kind: 'user' }, allowedSpeakers: ['sam', 'dean'] });
+        if (!groupSys2.includes(SECRET)) return 'FAIL-SHARE';
+        await store.deleteMemory(mem.id);
+        return 'OK';
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    record('场景10: 私聊记忆默认隔离+手动共享', privacy === 'OK', String(privacy).slice(0, 60));
+
+    // ---- 场景 11（第二阶段）：主动聊天 ----
+    await navigate(`${APP}/#/settings/proactive`);
+    const proactiveUI = await until(`document.querySelector('#proactive-enabled') ? 'ok' : ''`, 10000);
+    record('场景11: 主动聊天设置页可用', proactiveUI === 'ok');
+    const autoRound = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const db = await import('/src/storage/db.js');
+        const before = (await db.getMessages('group')).length;
+        const { triggerAutoNow } = await import('/src/chat/autochat.js');
+        triggerAutoNow();
+        await new Promise((resolve) => {
+          const unsub = c.onControllerEvent((ev) => { if (ev.type === 'round-end' && ev.chatId === 'group') { unsub(); resolve(); } });
+          setTimeout(resolve, 25000);
+        });
+        const after = (await db.getMessages('group')).length;
+        const meta = await import('/src/chat/autochat-meta.js');
+        const topics = meta.recentAutoTopics();
+        return JSON.stringify({ added: after - before, hasTopic: topics.length > 0 });
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let autoOk = false;
+    let autoDetail = String(autoRound);
+    try {
+      const j = JSON.parse(autoRound);
+      autoOk = j.added >= 2 && j.hasTopic;
+      autoDetail = `新增 ${j.added} 条主动消息，话题已记录`;
+    } catch { /* 保持 */ }
+    record('场景11: 自动聊天全链路+话题冷却记录', autoOk, autoDetail);
+
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);
     if (passed < results.length) process.exitCode = 1;

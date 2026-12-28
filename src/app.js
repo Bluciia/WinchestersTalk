@@ -10,6 +10,7 @@ import { renderMemoryView } from './components/memory-view.js';
 import { setAvatarResolver, toast, h } from './components/ui.js';
 import { onRoute, startRouter, route } from './router.js';
 import { apiUrl, EXPECTED_SERVER_VERSION } from './config.js';
+import { startAutoChat } from './chat/autochat.js';
 
 let appEl = null;
 let bootError = null;
@@ -135,4 +136,5 @@ function registerSW() {
 setupViewport();
 setupOfflineIndicator();
 registerSW();
+startAutoChat(); // 主动聊天心跳（条件全部满足才会真正调用 API）
 boot();

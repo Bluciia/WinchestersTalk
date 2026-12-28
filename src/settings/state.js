@@ -26,6 +26,13 @@ export const DEFAULTS = {
     summaryThreshold: 40,    // 未摘要消息超过该数量的 1.5 倍时触发滚动摘要
     requestTimeoutMs: 180000,
   },
+  proactive: {
+    enabled: false,          // 自动主动聊天（Sam/Dean 自己在群里聊）
+    frequency: 'medium',     // low | medium | high（约 6h / 3h / 1h 一次机会）
+    quietStart: 23,          // 安静时段开始（小时）
+    quietEnd: 8,             // 安静时段结束（小时）
+    maxMessages: 4,          // 单次主动聊天最多几条消息
+  },
   chatMeta: {}, // chatId -> { unread, lastPrimary, summary, summarizedUpTo }
 };
 

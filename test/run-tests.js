@@ -128,6 +128,40 @@ async function unitTests() {
   r = decideGroupReply({ userText: 'sammy 说说看', lastPrimary: null, rng: rng0 });
   record('sched: 单点名也可能带上另一个', r.speakers.length === 2);
 
+  // 第二阶段：短句小概率两人都不回（skip，不调 API）
+  r = decideGroupReply({ userText: '哈哈哈', lastPrimary: null, rng: rng0 });
+  record('sched: 闲聊短句可能都不回（skip）', r.skip === true && r.speakers.length === 0);
+  r = decideGroupReply({ userText: '哈哈哈', lastPrimary: null, rng: rng1 });
+  record('sched: 短句也可能正常回复', !r.skip && r.speakers.length >= 1);
+  r = decideGroupReply({ userText: '今天在学校发生了好多事情想跟你们说', lastPrimary: null, rng: rng0 });
+  record('sched: 长消息不会被跳过', !r.skip);
+  r = decideGroupReply({ userText: 'sam 在吗', lastPrimary: null, rng: rng0 });
+  record('sched: 点名不会被跳过', !r.skip);
+
+  // 第二阶段：主动聊天决策
+  const { decideAutoChat, inQuietHours } = await import('../src/chat/scheduler.js');
+  record('auto: 默认关闭不触发', decideAutoChat({ settings: { enabled: false }, lastUserTs: 0, lastAutoTs: 0 }) === false);
+  record('auto: 页面不可见不触发', decideAutoChat({ settings: { enabled: true, frequency: 'medium' }, pageVisible: false }) === false);
+  const NOW = new Date('2026-12-28T14:00:00').getTime();
+  record('auto: 条件满足触发', decideAutoChat({ now: NOW, settings: { enabled: true, frequency: 'medium', quietStart: 23, quietEnd: 8 }, lastUserTs: NOW - 3600_000, lastAutoTs: NOW - 4 * 3600_000 }) === true);
+  record('auto: 距上次主动太近不触发', decideAutoChat({ now: NOW, settings: { enabled: true, frequency: 'medium' }, lastAutoTs: NOW - 60 * 1000 }) === false);
+  record('auto: 用户刚说话不抢话', decideAutoChat({ now: NOW, settings: { enabled: true, frequency: 'high' }, lastUserTs: NOW - 60_000, lastAutoTs: 0 }) === false);
+  record('auto: 安静时段不触发（23点）', decideAutoChat({ now: new Date('2026-12-28T23:30:00').getTime(), settings: { enabled: true, quietStart: 23, quietEnd: 8 } }) === false);
+  record('auto: 安静时段不触发（凌晨6点）', decideAutoChat({ now: new Date('2026-12-28T06:00:00').getTime(), settings: { enabled: true, quietStart: 23, quietEnd: 8 } }) === false);
+  record('auto: 白天正常', decideAutoChat({ now: new Date('2026-12-28T10:00:00').getTime(), settings: { enabled: true, quietStart: 23, quietEnd: 8 } }) === true);
+  record('quiet: 不跨午夜区间', inQuietHours(new Date('2026-12-28T14:00:00').getTime(), 13, 15) === true && inQuietHours(new Date('2026-12-28T16:00:00').getTime(), 13, 15) === false);
+
+  // 第二阶段：记忆可见性（纯函数部分）
+  const store = await import('../src/memory/store.js');
+  record('scope: 旧数据按来源推断', store.memoryScopeOf({ sourceChat: 'sam' }) === 'sam'
+    && store.memoryScopeOf({ sourceChat: 'group' }) === 'shared'
+    && store.memoryScopeOf({ sourceChat: 'manual' }) === 'shared');
+  record('scope: 群聊只见共享', store.visibleTo({ scope: 'sam' }, 'group') === false
+    && store.visibleTo({ scope: 'shared' }, 'group') === true);
+  record('scope: 私聊见共享+自己', store.visibleTo({ scope: 'sam' }, 'sam') === true
+    && store.visibleTo({ scope: 'dean' }, 'sam') === false);
+  record('scope: 用户全可见', store.visibleTo({ scope: 'dean' }, 'user') === true);
+
   // score
   const t1 = tokenize('今天吃了樱桃派');
   record('token: CJK 二元组', t1.has('今天') && t1.has('天吃') && t1.has('樱桃'));

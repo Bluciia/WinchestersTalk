@@ -45,12 +45,18 @@ export function detectMentions(text, addresses = {}) {
  *  - lastPrimary: 上一轮首先发言的角色 'sam' | 'dean' | null
  *  - addresses: 称呼设置（用于识别点名）
  *  - rng: 随机源（测试可注入）
- * @returns {{speakers:string[], maxMessages:number}}
+ * @returns {{speakers:string[], maxMessages:number, skip:boolean}}
  */
 export function decideGroupReply(opts = {}) {
   const { userText, lastPrimary = null, addresses = {}, rng = Math.random } = opts;
   const m = detectMentions(userText, addresses);
   let speakers = [];
+
+  // 闲聊短句且没点名：小概率两人都没接话（本地跳过 API，给系统提示而非伪造回复）
+  const text = String(userText || '');
+  if (!m.sam && !m.dean && text.length > 0 && text.length <= 6 && rng() < 0.12) {
+    return { speakers: [], maxMessages: 0, skip: true };
+  }
 
   if (m.sam && m.dean) {
     // 两个都点了名：按提及顺序发言
@@ -71,4 +77,42 @@ export function decideGroupReply(opts = {}) {
     speakers,
     maxMessages: speakers.length > 1 ? 4 : 3,
   };
+}
+
+// ---------- 自动主动聊天决策（纯函数，可单测） ----------
+// 触发条件全部满足才发起：开关开、页面可见、不在安静时段、
+// 距上次主动聊天超过频率间隔、用户最近没有说话（避免打断）
+const FREQ_INTERVALS = {
+  low: 6 * 60 * 60 * 1000,     // 低：约每 6 小时一次机会
+  medium: 3 * 60 * 60 * 1000,  // 中：约每 3 小时
+  high: 60 * 60 * 1000,        // 高：约每 1 小时
+};
+
+export function inQuietHours(now, quietStart, quietEnd) {
+  const h = new Date(now).getHours();
+  const s = Number(quietStart);
+  const e = Number(quietEnd);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || s === e) return false;
+  return s < e ? (h >= s && h < e) : (h >= s || h < e); // 跨午夜（如 23→8）
+}
+
+/**
+ * @returns {boolean} 是否应发起一次主动聊天
+ */
+export function decideAutoChat(opts = {}) {
+  const {
+    now = Date.now(),
+    settings = {},          // { enabled, frequency, quietStart, quietEnd }
+    lastUserTs = 0,         // 群里最近一条用户消息时间
+    lastAutoTs = 0,         // 上次主动聊天时间
+    pageVisible = true,
+  } = opts;
+  if (!settings.enabled) return false;
+  if (!pageVisible) return false;
+  if (inQuietHours(now, settings.quietStart ?? 23, settings.quietEnd ?? 8)) return false;
+  const interval = FREQ_INTERVALS[settings.frequency] || FREQ_INTERVALS.medium;
+  if (now - (lastAutoTs || 0) < interval) return false;
+  // 用户最近 30 分钟内说过话 → 不抢话
+  if (lastUserTs && now - lastUserTs < 30 * 60 * 1000) return false;
+  return true;
 }
