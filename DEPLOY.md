@@ -1,4 +1,36 @@
-# 部署指南：GitHub + Netlify（无需自己的服务器）
+# 部署指南：GitHub Pages（前端）+ Netlify（API 后端）
+
+> **当前架构（2026-12-28 起）**：前端 = GitHub Pages（公开仓库，Actions 自动构建部署）；
+> 后端 = Netlify Functions（保留原有站点，仅作 API）。Netlify 原站同时保留为回滚入口。
+
+## ⚡ Pages 迁移一次性设置
+
+1. **仓库 Settings → Secrets and variables → Actions** 添加 Secret：
+   - `API_BASE` = 你的 Netlify 站点地址（如 `https://winchester-api.netlify.app`，公开信息）
+   - ⚠️ **绝不要**把 `ACCESS_TOKEN` 放进 Actions——令牌只属于 Netlify 环境变量和用户浏览器
+2. **仓库 Settings → Pages → Source 选「GitHub Actions」**
+3. push 到 main → Actions 自动构建（`tools/build-public.mjs` + API 地址注入）并部署
+4. **Netlify 环境变量确认**（Site configuration → Environment variables）：
+   - `ACCESS_TOKEN`（必须——仓库公开后这是防滥用的唯一闸门）
+   - `ALLOWED_ORIGINS` = `https://<用户名>.github.io`（Pages 域名；多个用逗号分隔，可同时保留 Netlify 域名）
+   - AI 服务商 Key（ZHIPU_API_KEY 等）
+   - 改完点 Deploys → Trigger deploy
+5. 手机打开 Pages 网址 → 设置页「访问令牌」填 ACCESS_TOKEN → 测试连接
+
+## 📦 旧数据迁移（IndexedDB 与域名绑定）
+
+新域名 = 新的浏览器存储空间，旧聊天记录不会自动跟来：
+1. 旧站（Netlify 域名）→ 设置 → 数据管理 → **导出 JSON**
+2. 新站（Pages 域名）→ 设置 → 数据管理 → **导入 JSON**（消息/记忆含可见范围/设置全部恢复，已实测）
+
+## 🔄 回滚方式
+
+Netlify 原站完全未动，随时可继续用旧域名访问（数据也还在旧域名的浏览器存储里）。
+如需彻底回滚 Pages：仓库 Settings → Pages → Source 改回 None，或 revert 推送工作流的提交。
+
+---
+
+# （历史）GitHub + Netlify 单站部署指南
 
 架构：**GitHub 私有仓库 → Netlify 自动构建部署 → 手机浏览器 / 添加到主屏幕使用**。
 后端是 Netlify Functions（Serverless），没有需要维护的常驻服务器；AI Key 只存在 Netlify 环境变量里，永远不会进入前端代码或 Git 仓库。

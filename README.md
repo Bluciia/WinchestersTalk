@@ -69,7 +69,7 @@ npm run build    # 生成 dist/winchester-family.html（约 180KB，一个文件
 
 `git push` 即自动重新部署；前端发布目录 `public` 由 `tools/build-public.mjs` 构建；`netlify.toml` 已就绪。
 
-**完整步骤（GitHub 上传 → Netlify 配置 → 手机安装 → 安全说明）见 [DEPLOY.md](DEPLOY.md)。**
+**当前架构：前端 GitHub Pages + 后端 Netlify Functions（迁移设置、数据迁移与回滚见 [DEPLOY.md](DEPLOY.md)）。**
 
 <details>
 <summary>备用：自有服务器部署（VPS/Nginx）</summary>

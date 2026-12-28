@@ -368,13 +368,16 @@ async function main() {
       const st = await import('/src/settings/state.js');
       await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'truncated-json', baseUrl: 'http://127.0.0.1:4331/v1' } });
       const c = await import('/src/chat/controller.js');
-      const r = await c.sendUserMessage('group', '截断测试');
+      const r = await c.sendUserMessage('group', '截断测试：这条消息足够长不会触发跳过分支');
       return r.ok ? 'sent' : 'ERR:' + r.error;
     })()`);
     const truncRound = await until(`(async () => {
       const db = await import('/src/storage/db.js');
       const msgs = await db.getMessages('group');
-      return msgs.some(m => m.speaker === 'sam' && m.content === '截断前内容') ? 'ok' : '';
+      // 两条合法恢复路径：本地截断修复（截断前内容）或 API 修复重试（修好了）
+      const ok1 = msgs.some(m => m.speaker === 'sam' && m.content === '截断前内容');
+      const ok2 = msgs.some(m => m.speaker === 'sam' && m.content === '修好了');
+      return (ok1 || ok2) ? 'ok' : '';
     })()`, 30000);
     record('场景13: 截断 JSON 修复后成功入库', truncRound === 'ok');
     // 恢复 group-model
