@@ -505,6 +505,104 @@ async function main() {
     } catch { /* 保持 */ }
     record('场景15: 用户插话时旧轮让位+诊断日志完整', staleOk, staleDetail);
 
+    // ---- 场景 16（模块）：@ 提及 + 引用 + 旁观 ----
+    const modTests = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const db = await import('/src/storage/db.js');
+        const st = await import('/src/settings/state.js');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        // 造一条 Sam 的消息用于引用
+        const seed = await db.addMessage({ chatId: 'group', speaker: 'sam', content: '今晚想吃什么？', ts: Date.now(), status: 'ok' });
+        // 1) 引用 Sam 的消息 + @Dean
+        // 等群聊完全静默（前面的场景可能有排队轮残留）
+        for (let i = 0; i < 60; i++) {
+          const info = c._debugInfo();
+          if (!info.pending.includes('group')) break;
+          await new Promise(r => setTimeout(r, 500));
+        }
+        const r1 = await c.sendUserMessage('group', '我觉得意大利面不错', { mentions: ['dean'], quote: { messageId: seed.id, speaker: 'sam', content: seed.content, ts: seed.ts } });
+        const u1 = r1.message;
+        const out = { quotePersisted: Boolean(u1.meta?.quote?.messageId === seed.id), mentionsPersisted: JSON.stringify(u1.meta?.mentions) === '["dean"]' };
+        // 等这轮结束（以诊断里出现 dean 路由为准，避免误吃前一轮的 round-end）
+        const t0 = Date.now();
+        while (Date.now() - t0 < 30000) {
+          const found = (await import('/src/chat/controller.js')).getDiagnostics().find(x => x.routing && Array.isArray(x.routing.mentions) && x.routing.mentions.includes('dean'));
+          if (found && found.startedAt > Date.now() - 30000) break;
+          await new Promise(r => setTimeout(r, 400));
+        }
+        // 2) 路由验证：诊断里 routedBy / allowedSpeakers
+        const diags = (await import('/src/chat/controller.js')).getDiagnostics();
+        const d = diags.find((x) => x.routing && Array.isArray(x.routing.mentions) && x.routing.mentions.includes('dean')) || diags[0];
+        out.routingOk = Boolean(d && d.routing && d.routing.mentions.includes('dean') && d.routing.quoteSpeaker === 'sam');
+        out.speakers = d ? d.speakers : [];
+        out.debug = diags.slice(0, 8).map(x => (x.kind) + '/' + (x.result) + '/' + JSON.stringify(x.routing)).join(' ; ');
+        // 3) 删除原消息后引用卡片应显示「原消息已删除」而非报错
+        await c.deleteMessageById('group', seed.id);
+        const stillOk = (await db.getMessages('group')).some(m => m.meta?.quote?.messageId === seed.id);
+        out.quoteSurvivesDelete = stillOk;
+        // 4) 自然语言触发旁观会话
+        const sess = await import('/src/chat/autochat-session.js');
+        sess.wireSessionEvents(() => {});
+        await c.sendUserMessage('group', '你们俩聊会儿，我先旁观');
+        out.sessionStarted = sess.isSessionActive() === true;
+        sess.stopSession();
+        out.sessionStopped = sess.isSessionActive() === false;
+        return JSON.stringify(out);
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let modOk = false;
+    let modDetail = String(modTests);
+    try {
+      const j = JSON.parse(modTests);
+      modOk = j.quotePersisted && j.mentionsPersisted && j.routingOk && j.quoteSurvivesDelete && j.sessionStarted && j.sessionStopped;
+      modDetail = '引用落库:' + j.quotePersisted + ' @落库:' + j.mentionsPersisted + ' 路由:' + j.routingOk + ' 删原消息引用仍在:' + j.quoteSurvivesDelete + ' 旁观:' + (j.sessionStarted && j.sessionStopped) + ' DEBUG:' + (j.debug || '');
+    } catch { /* 保持 */ }
+    record('场景16: @/引用/旁观 全链路', modOk, modDetail);
+
+    // UI 层：@ 菜单与引用预览条
+    await navigate(`${APP}/#/chat/group`);
+    const hasMentionUI = await until(`document.querySelector('.mention-menu, .quote-bar, .composer-input') ? 'ok' : ''`, 8000);
+    await text(`(() => {
+      const ta = document.querySelector('.composer-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, '@');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return 'typed';
+    })()`);
+    const menuShown = await until(`document.querySelector('.mention-menu') ? 'shown' : ''`, 6000);
+    record('UI: 输入 @ 弹出成员菜单', menuShown === 'shown');
+    const menuRows = await text(`document.querySelectorAll('.mention-menu .mention-row').length`);
+    record('UI: 菜单含 Sam/Dean/所有人', Number(menuRows) === 3, `行数=${menuRows}`);
+    const pickDean = await text(`(() => {
+      const rows = [...document.querySelectorAll('.mention-menu .mention-row')];
+      const dean = rows.find(r => r.textContent.includes('Dean'));
+      if (dean) { dean.click(); return 'picked'; }
+      return 'no-dean';
+    })()`);
+    const mentionInserted = await text(`(document.querySelector('.composer-input').value || '').includes('@Dean')`);
+    record('UI: 选择后插入 @Dean 标记', pickDean === 'picked' && mentionInserted === true);
+    // 引用预览条：点开消息菜单 → 引用回复
+    const quoteFlow = await text(`(async () => {
+      // 等无进行中的轮次（typing 行消失）
+      for (let i = 0; i < 40; i++) {
+        if (!document.querySelector('.typing-row')) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
+      const bubbles = [...document.querySelectorAll('.msg-row:not(.system) .bubble')]
+        .filter(b => b.textContent.trim() && !b.closest('.typing-row'));
+      if (!bubbles.length) return 'no-bubbles';
+      bubbles[bubbles.length - 1].click();
+      await new Promise(r => setTimeout(r, 400));
+      const items = [...document.querySelectorAll('.action-sheet .sheet-item')];
+      const quoteBtn = items.find(b => b.textContent.includes('引用回复'));
+      if (!quoteBtn) return 'no-quote-btn:' + items.map(i => i.textContent.trim()).join('/');
+      quoteBtn.click();
+      await new Promise(r => setTimeout(r, 400));
+      return document.querySelector('.quote-bar') ? 'bar-shown' : 'no-bar';
+    })()`);
+    record('UI: 引用回复显示预览条', quoteFlow === 'bar-shown', String(quoteFlow));
+
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);
     if (passed < results.length) process.exitCode = 1;

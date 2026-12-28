@@ -184,6 +184,26 @@ async function unitTests() {
   r = decideGroupReply({ userText: 'sam 在吗', lastPrimary: null, rng: rng0 });
   record('sched: 点名不会被跳过', !r.skip);
 
+  // @ 提及与引用路由（结构化信息优先于文本）
+  r = decideGroupReply({ userText: '老爸你今天怎么了', mentions: ['dean'], rng: rng1 });
+  record('route: @Dean 时 Dean 优先（文本有歧义称呼也不影响）', r.speakers[0] === 'dean' && r.routedBy === 'mention');
+  r = decideGroupReply({ userText: '老爸你今天怎么了', mentions: ['sam'], rng: rng1 });
+  record('route: @Sam 时 Sam 优先（相同昵称不混淆）', r.speakers[0] === 'sam' && r.routedBy === 'mention');
+  r = decideGroupReply({ userText: '一起说说看', mentions: ['all'], rng: rng1 });
+  record('route: @所有人 双人可参与', r.speakers.length === 2 && r.routedBy === 'mention-all');
+  r = decideGroupReply({ userText: '我觉得可以', quoteSpeaker: 'sam', rng: rng1 });
+  record('route: 仅引用时引用对象优先', r.speakers[0] === 'sam' && r.routedBy === 'quote');
+  r = decideGroupReply({ userText: '你觉得呢', quoteSpeaker: 'sam', mentions: ['dean'], rng: rng1 });
+  record('route: 引用Sam+@Dean → Dean 优先（不合并）', r.speakers[0] === 'dean' && r.routedBy === 'mention');
+  r = decideGroupReply({ userText: '随便聊聊', mentions: [], quoteSpeaker: null, rng: rng1, lastPrimary: 'sam' });
+  record('route: 无结构化信息回落文本/轮换', r.routedBy === 'text' && r.speakers[0] === 'dean');
+  r = decideGroupReply({ userText: '老爸', mentions: ['sam', 'dean'], rng: rng1 });
+  record('route: 同时 @ 两人按给定顺序', r.speakers[0] === 'sam' && r.speakers[1] === 'dean');
+
+  // 模型输出 quoteMessageId 校验
+  const parsed = parseGroupMessages('[{"speaker":"dean","content":"引用回复","quoteMessageId":"m_ok"},{"speaker":"sam","content":"坏引用","quoteMessageId":"m_bad"}]', ['sam', 'dean'], new Set(['m_ok']));
+  record('parse: quoteMessageId 合法保留/非法丢弃', parsed[0].quoteMessageId === 'm_ok' && parsed[1].quoteMessageId === undefined);
+
   // 第二阶段：主动聊天决策
   const { decideAutoChat, inQuietHours } = await import('../src/chat/scheduler.js');
   record('auto: 默认关闭不触发', decideAutoChat({ settings: { enabled: false }, lastUserTs: 0, lastAutoTs: 0 }) === false);

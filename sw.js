@@ -5,7 +5,7 @@
 //   - 静态资源（src/、样式、人物数据、图标）：网络优先 + 缓存回退（在线永远拿最新）
 //   - 缓存版本随部署更新，activate 时清理旧缓存
 const CACHE_PREFIX = 'wf-static-';
-const CACHE_VERSION = 'v2026-12-28.3';
+const CACHE_VERSION = 'v2026-12-28.4';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest'];
 

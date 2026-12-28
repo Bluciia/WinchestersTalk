@@ -773,3 +773,86 @@ textarea.input { resize: vertical; min-height: 60px; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: rgba(100, 108, 120, 0.35); border-radius: 3px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 消息引用卡片（气泡内） ---------- */
+.quote-card {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-soft);
+  background: rgba(120, 128, 140, 0.12);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin: 0 2px 5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.quote-card:active { background: rgba(120, 128, 140, 0.22); }
+
+/* 输入框上方的引用预览条 */
+.quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(120, 128, 140, 0.12);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 0 10px 6px;
+}
+.quote-bar .avatar { border-radius: 6px; flex: none; }
+.quote-bar-body { flex: 1; min-width: 0; }
+.quote-bar-title { font-size: 11.5px; font-weight: 700; color: var(--accent); }
+.quote-bar-text {
+  font-size: 12px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quote-bar-cancel {
+  flex: none;
+  border: none;
+  background: none;
+  color: var(--text-soft);
+  font-size: 15px;
+  padding: 6px;
+  cursor: pointer;
+}
+
+/* ---------- @ 成员菜单 ---------- */
+.mention-menu {
+  background: var(--panel-bg);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  margin: 0 10px 6px;
+  padding: 4px;
+  overflow: hidden;
+}
+.mention-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.mention-row:active { background: rgba(120, 128, 140, 0.16); }
+.mention-row .avatar { border-radius: 7px; flex: none; }
+.mention-body { min-width: 0; }
+.mention-label { font-size: 14px; font-weight: 700; color: var(--text-strong); }
+.mention-sub { font-size: 11.5px; color: var(--text-soft); }
+
+/* ---------- 旁观按钮激活态 & 消息定位高亮 ---------- */
+.hdr-bystander.active {
+  outline: 2px solid var(--accent);
+  background: var(--accent-soft);
+}
+.flash-highlight { animation: flashHi 1.6s ease-out; }
+@keyframes flashHi {
+  0%, 60% { box-shadow: 0 0 0 3px rgba(62, 127, 203, 0.55); border-radius: 12px; }
+  100% { box-shadow: none; }
+}

@@ -87,7 +87,7 @@ function memorySection(memories, viewer) {
 }
 
 export function buildSystemPrompt(opts) {
-  const { mode, canon, memories, summary, trigger = {}, allowedSpeakers = ['sam', 'dean'], maxMessages = 3, avoidTopics = [], styleNudge = '' } = opts;
+  const { mode, canon, memories, summary, trigger = {}, allowedSpeakers = ['sam', 'dean'], maxMessages = 3, avoidTopics = [], styleNudge = '', routing = null, quotable = [] } = opts;
   const settings = getSettings();
   const addresses = effectiveAddresses(canon);
   const r = canon.relationship || {};
@@ -181,7 +181,17 @@ export function buildSystemPrompt(opts) {
   ].join('\n'));
 
   if (isGroup) {
-    L.push(`【输出格式（严格遵守）】只输出一个 JSON 数组，不要任何解释、不要代码块：\n[{"speaker":"sam","content":"消息内容"},{"speaker":"dean","content":"消息内容"}]\n- speaker 只能是 ${JSON.stringify(allowedSpeakers)} 中的值；绝不替用户（user）说话\n- 本轮输出 1~${maxMessages} 条消息${allowedSpeakers.length > 1 ? '；不是每个人都需要发言，谁自然谁说' : ''}\n- 每条消息是独立的一条短信，不是长篇大论\n- 如果内容与上一轮重复，宁可只回一条短的`);
+    L.push([
+      '【对话路由（@ 提及与引用，严格执行）】',
+      `- 本轮对话对象：${routing && routing.mentions && routing.mentions.length ? (routing.mentions.includes('all') ? '所有人（两人都可参与，不强制都回）' : routing.mentions.map((x) => (x === 'sam' ? 'Sam' : 'Dean')).join('、')) : (routing && routing.quoteSpeaker ? `${routing.quoteSpeaker === 'sam' ? 'Sam' : 'Dean'}（用户引用了 TA 的消息）` : '未指定（按语境自然决定）')}`,
+      '- 用户 @ 了谁，谁优先回应；没被 @ 的人只在语境自然时插话',
+      '- 引用（transcript 里「引用某人的消息」标注）表示用户在回应那条消息——引用者和被 @ 者可能是不同的人，不要混淆',
+      '- 两人可能被叫相同的称呼（如都叫「老爸」）：以 @ 和引用为准；两者都没有而称呼又有歧义时，结合上下文判断，实在分不清可以自然地问一次（不要每次都问）',
+    ].join('\n'));
+    if (quotable.length) {
+      L.push(`【可引用消息（如需回应某条具体消息，在其 quoteMessageId 里填对应 id；不引用就省略该字段。只在需要回应特定消息/澄清误会/延续较早话题时使用，别机械引用）】\n${quotable.map((q) => `- ${q.id}｜${q.speaker}｜${q.content}`).join('\n')}`);
+    }
+    L.push(`【输出格式（严格遵守）】只输出一个 JSON 数组，不要任何解释、不要代码块：\n[{"speaker":"sam","content":"消息内容","quoteMessageId":"可选，见可引用消息列表"}]\n- speaker 只能是 ${JSON.stringify(allowedSpeakers)} 中的值；绝不替用户（user）说话\n- 本轮输出 1~${maxMessages} 条消息${allowedSpeakers.length > 1 ? '；不是每个人都需要发言，谁自然谁说' : ''}\n- 每条消息是独立的一条短信，不是长篇大论\n- 如果内容与上一轮重复，宁可只回一条短的\n- quoteMessageId 只能取自可引用消息列表里的 id，其他值会被忽略`);
     if (trigger.kind === 'nudge') {
       L.push('【当前情境】用户没有发新消息。你们俩自然地继续聊天：可以开个新话题、接着之前的话头聊、互相吐槽或分享日常，像家人在群里闲聊。可以@到用户（比如喊她吃饭、问她作业写完没），但不强制。输出 2~4 条。'
         + (avoidTopics?.length ? `\n最近已经聊过的主动话题（换一个，别重复）：${avoidTopics.join('；')}` : ''));
@@ -237,6 +247,15 @@ export function detectStyleNudge(recentMessages) {
   return notes.join('；');
 }
 
+// 近期可被 AI 引用的消息列表（id + 发送者 + 摘要）
+function quotableList(usable) {
+  return usable.slice(-12).map((m) => ({
+    id: m.id,
+    speaker: m.speaker === 'user' ? '用户' : m.speaker === 'sam' ? 'Sam' : 'Dean',
+    content: String(m.content).slice(0, 60),
+  }));
+}
+
 // 构建一轮对话的完整请求上下文
 export async function buildRoundContext({ chatId, trigger, memories, recentMessages }) {
   const settings = getSettings();
@@ -246,14 +265,18 @@ export async function buildRoundContext({ chatId, trigger, memories, recentMessa
 
   let allowedSpeakers;
   let maxMessages = 3;
+  let routedBy = 'text';
   if (isGroup) {
     const plan = decideGroupReply({
       userText: trigger.kind === 'user' ? trigger.text : '',
       lastPrimary: meta.lastPrimary || null,
       addresses: effectiveAddresses(canon),
+      mentions: trigger.mentions || null,
+      quoteSpeaker: trigger.quoteSpeaker || null,
     });
     allowedSpeakers = plan.speakers;
     maxMessages = plan.maxMessages;
+    routedBy = plan.routedBy || 'text';
     // 自动主动聊天：轮数上限走 proactive 设置
     if (trigger.kind === 'auto') {
       allowedSpeakers = ['sam', 'dean'];
@@ -270,6 +293,7 @@ export async function buildRoundContext({ chatId, trigger, memories, recentMessa
 
   // 主动聊天话题冷却：注入最近聊过的话题让模型避开
   const avoidTopics = (trigger.kind === 'auto' || trigger.kind === 'nudge') ? recentAutoTopics() : [];
+  const quotable = quotableList((recentMessages || []).filter((m) => m.speaker !== 'system' && m.content && !m.meta?.hidden));
 
   const system = buildSystemPrompt({
     mode: chatId,
@@ -281,21 +305,35 @@ export async function buildRoundContext({ chatId, trigger, memories, recentMessa
     maxMessages,
     avoidTopics,
     styleNudge: detectStyleNudge(recentMessages),
+    routing: {
+      mentions: trigger.mentions || [],
+      quoteSpeaker: trigger.quoteSpeaker || null,
+      routedBy,
+    },
+    quotable,
   });
 
   const n = Math.max(6, settings.advanced.contextMessages || 30);
   const usable = (recentMessages || []).filter((m) => m.speaker !== 'system' && m.content && !m.meta?.hidden);
   const window = usable.slice(-n);
   const transcript = window.map((m) => {
-    if (m.speaker === 'user') return { role: 'user', content: m.content };
+    const tags = [];
+    if (isGroup) {
+      const mm = m.meta?.mentions;
+      if (Array.isArray(mm) && mm.length) tags.push(`[对话对象：${mm.includes('all') ? '所有人' : mm.map((x) => (x === 'sam' ? 'Sam' : 'Dean')).join('和')}]`);
+      const q = m.meta?.quote;
+      if (q && q.messageId) tags.push(`[引用 ${q.speaker === 'user' ? '用户' : q.speaker === 'sam' ? 'Sam' : 'Dean'}的消息「${String(q.content || '').slice(0, 40)}」]`);
+    }
+    const body = tags.length ? `${tags.join('')}${m.content}` : m.content;
+    if (m.speaker === 'user') return { role: 'user', content: body };
     return isGroup
-      ? { role: 'assistant', speaker: m.speaker, content: m.content }
-      : { role: 'assistant', content: m.content };
+      ? { role: 'assistant', speaker: m.speaker, content: body }
+      : { role: 'assistant', content: body };
   });
   if (!transcript.length || transcript[transcript.length - 1].role !== 'user') {
     if (trigger.kind === 'user') transcript.push({ role: 'user', content: trigger.text });
     else transcript.push({ role: 'user', content: '（用户暂时没有说话，你们继续）' });
   }
 
-  return { system, transcript, allowedSpeakers, maxMessages };
+  return { system, transcript, allowedSpeakers, maxMessages, routing: { mentions: trigger.mentions || [], quoteSpeaker: trigger.quoteSpeaker || null, routedBy } };
 }

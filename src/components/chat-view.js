@@ -8,6 +8,7 @@ import {
 } from '../chat/controller.js';
 import { navigate } from '../router.js';
 import { speakerName } from '../chat/canon.js';
+import { wireSessionEvents, startSession, stopSession, isSessionActive } from '../chat/autochat-session.js';
 import { EMOJI_GROUPS } from './emoji.js';
 
 const scrollPos = new Map(); // chatId -> scrollTop
@@ -82,6 +83,17 @@ function renderMessageEl(m, chatId) {
   const hidden = Boolean(m.meta?.hidden);
   const stack = h('div', { class: 'msg-stack' });
   if (!mine && isGroup) stack.append(h('div', { class: 'msg-sender' }, [speakerLabel(m.speaker)]));
+  // 引用卡片：实时解析原消息；已删除则显示提示；点击定位
+  const q = m.meta?.quote;
+  if (q && q.messageId && !hidden) {
+    stack.append(h('div', {
+      class: 'quote-card',
+      onclick: async (ev) => {
+        ev.stopPropagation();
+        await jumpToMessage(q.messageId);
+      },
+    }, [renderQuoteCardInner(q)]));
+  }
   stack.append(h('div', {
     class: `bubble ${hidden ? 'bubble-hidden' : ''}`,
     onclick: () => openMessageMenu(m, chatId),
@@ -95,6 +107,39 @@ function renderMessageEl(m, chatId) {
   return row;
 }
 
+function quoteSpeakerLabel(sp) {
+  return sp === 'user' ? '我' : sp === 'sam' ? 'Sam' : 'Dean';
+}
+
+async function renderQuoteCardInner(q) {
+  const wrap = [];
+  const orig = await findMessageById(q.messageId);
+  if (orig) {
+    wrap.push(`${quoteSpeakerLabel(orig.speaker)}：${String(orig.content).slice(0, 42)}${String(orig.content).length > 42 ? '…' : ''}`);
+  } else if (q.content) {
+    wrap.push(`${quoteSpeakerLabel(q.speaker)}：${String(q.content).slice(0, 42)}${String(q.content).length > 42 ? '…' : ''}`);
+  } else {
+    wrap.push('原消息已删除');
+  }
+  return wrap;
+}
+
+async function findMessageById(id) {
+  if (!view) return null;
+  const { getMessages } = await import('../storage/repository.js');
+  const msgs = await getMessages(view.chatId);
+  return msgs.find((x) => x.id === id) || null;
+}
+
+async function jumpToMessage(id) {
+  if (!view) return;
+  const el = view.msgArea.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  if (!el) { toast('原消息不在当前加载范围内', 'warn'); return; }
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash-highlight');
+  setTimeout(() => el.classList.remove('flash-highlight'), 1600);
+}
+
 // 消息操作菜单（第二阶段：复制/信息/编辑/撤回/删除/重新生成）
 function openMessageMenu(m, chatId) {
   if (!view) return;
@@ -103,6 +148,15 @@ function openMessageMenu(m, chatId) {
   actionSheet({
     title: `${speakerName(m.speaker)} · ${fmtFull(m.ts)}`,
     items: [
+      {
+        label: '引用回复',
+        onClick: () => {
+          if (!view) return;
+          view.quoteTarget = { id: m.id, speaker: m.speaker, content: m.content, ts: m.ts };
+          renderQuoteBar();
+          view.input.focus();
+        },
+      },
       {
         label: '复制内容',
         onClick: async () => {
@@ -258,12 +312,121 @@ async function doSend() {
     cancelRound(view.chatId);
     return;
   }
+  // 结构化 @：菜单选择的目标 + 文本兜底解析（@sam/@dean/@所有人/@all）
+  const mentions = new Set(view.pendingMentions);
+  const t = text.toLowerCase();
+  if (/@(所有人|all)/.test(t)) mentions.add('all');
+  if (/@sam/.test(t)) mentions.add('sam');
+  if (/@dean/.test(t)) mentions.add('dean');
+  const quote = view.quoteTarget
+    ? { messageId: view.quoteTarget.id, speaker: view.quoteTarget.speaker, content: view.quoteTarget.content, ts: view.quoteTarget.ts }
+    : null;
   view.input.value = '';
   autosize();
   view.emojiPanel.classList.remove('show');
-  const r = await sendUserMessage(view.chatId, text);
+  clearQuote();
+  hideMentionMenu();
+  const r = await sendUserMessage(view.chatId, text, { mentions: [...mentions], quote });
   if (!r.ok && r.error) toast(r.error, 'warn');
   updateComposerState();
+}
+
+function clearQuote() {
+  if (!view) return;
+  view.quoteTarget = null;
+  renderQuoteBar();
+}
+
+function renderQuoteBar() {
+  if (!view) return;
+  if (view.quoteBar) { view.quoteBar.remove(); view.quoteBar = null; }
+  if (!view.quoteTarget) return;
+  const q = view.quoteTarget;
+  view.quoteBar = h('div', { class: 'quote-bar' }, [
+    avatarEl(q.speaker, 26),
+    h('div', { class: 'quote-bar-body' }, [
+      h('div', { class: 'quote-bar-title' }, [`正在回复 ${speakerLabel(q.speaker)}`]),
+      h('div', { class: 'quote-bar-text' }, [`${String(q.content).slice(0, 48)}${String(q.content).length > 48 ? '…' : ''}`]),
+    ]),
+    h('button', { class: 'quote-bar-cancel', onclick: clearQuote, title: '取消引用' }, ['✕']),
+  ]);
+  view.input.parentElement.parentElement.insertBefore(view.quoteBar, view.input.parentElement.parentElement.firstChild);
+}
+
+// ---- @ 成员菜单 ----
+const MEMBER_ROWS = [
+  { id: 'sam', title: 'Sam Winchester', hint: '山姆' },
+  { id: 'dean', title: 'Dean Winchester', hint: '迪恩' },
+];
+
+function showMentionMenu(matchText) {
+  if (!view) return;
+  hideMentionMenu();
+  const profile = getSettings().profile;
+  const rows = MEMBER_ROWS.map((mrow) => {
+    const nick = mrow.id === 'sam' ? (getSettings().addresses?.userToSam || '') : (getSettings().addresses?.userToDean || '');
+    return {
+      ...mrow,
+      label: `@${nick && nick.length <= 6 ? nick + ' · ' : ''}${mrow.id === 'sam' ? 'Sam' : 'Dean'}`,
+    };
+  });
+  view.mentionMenu = h('div', { class: 'mention-menu' }, [
+    ...rows.map((r) => h('div', {
+      class: 'mention-row',
+      onclick: () => {
+        insertMention(r.id, r.title);
+        hideMentionMenu();
+      },
+    }, [
+      avatarEl(r.id, 30),
+      h('div', { class: 'mention-body' }, [
+        h('div', { class: 'mention-label' }, [r.label]),
+        h('div', { class: 'mention-sub' }, [r.title]),
+      ]),
+    ])),
+    h('div', {
+      class: 'mention-row',
+      onclick: () => { insertMention('all', '所有人'); hideMentionMenu(); },
+    }, [
+      avatarEl('group', 30),
+      h('div', { class: 'mention-body' }, [
+        h('div', { class: 'mention-label' }, ['@所有人']),
+        h('div', { class: 'mention-sub' }, ['两人都会收到，谁自然谁回']),
+      ]),
+    ]),
+  ]);
+  view.input.parentElement.parentElement.insertBefore(view.mentionMenu, view.input.parentElement.parentElement.firstChild);
+}
+
+function hideMentionMenu() {
+  if (view && view.mentionMenu) { view.mentionMenu.remove(); view.mentionMenu = null; }
+}
+
+function insertMention(id, display) {
+  if (!view) return;
+  const t = view.input;
+  const pos = t.selectionStart ?? t.value.length;
+  // 删掉触发用的 @（含半截输入）
+  const before = t.value.slice(0, pos).replace(/@[^@\s]{0,12}$/, '');
+  const after = t.value.slice(pos);
+  const insert = `@${id === 'all' ? '所有人' : (id === 'sam' ? 'Sam' : 'Dean')} `;
+  t.value = before + insert + after;
+  const np = (before + insert).length;
+  t.focus();
+  t.setSelectionRange(np, np);
+  view.pendingMentions.add(id);
+  autosize();
+  updateComposerState();
+}
+
+function checkMentionTrigger() {
+  if (!view) return;
+  const t = view.input;
+  const pos = t.selectionStart ?? t.value.length;
+  const before = t.value.slice(0, pos);
+  const m = before.match(/@([^@\n]{0,12})$/);
+  if (m) showMentionMenu(m[1]);
+  else hideMentionMenu();
 }
 
 function autosize() {
@@ -313,6 +476,20 @@ export async function renderChatView(container, chatId) {
       ]),
     ]),
     h('div', { class: 'hdr-right' }, [
+      isGroup ? h('button', {
+        class: 'hdr-btn hdr-bystander',
+        title: '旁观模式：他们俩自己聊，你随时可以插话（也可以直接发「你们俩聊会儿」）',
+        onclick: () => {
+          if (isSessionActive()) {
+            stopSession('已退出旁观模式');
+            toast('旁观模式已关闭', 'ok');
+          } else {
+            startSession();
+            toast('旁观模式：让他们俩聊一会儿，你随时插话', 'ok');
+          }
+          updateBystanderBtn();
+        },
+      }, ['👁 旁观']) : null,
       h('button', {
         class: 'hdr-btn hdr-nudge',
         title: isGroup ? '让他们俩聊聊天（不需要你发言）' : `让 TA 主动说句话`,
@@ -342,6 +519,9 @@ export async function renderChatView(container, chatId) {
   view = {
     chatId, msgArea, input, sendBtn, emojiPanel, newMsgPill,
     liveEl: null, typingEl: null, lastTs: 0,
+    quoteTarget: null,        // 待发送的引用 {id, speaker, content, ts}
+    pendingMentions: new Set(), // 结构化 @ 目标（内部 ID）
+    quoteBar: null, mentionMenu: null,
   };
 
   // 渲染历史消息
@@ -372,6 +552,13 @@ export async function renderChatView(container, chatId) {
     ]));
   }
 
+  function updateBystanderBtn() {
+    const btn = screen.querySelector('.hdr-bystander');
+    if (btn) btn.classList.toggle('active', isSessionActive());
+  }
+  updateBystanderBtn();
+  wireSessionEvents((msg, type) => toast(msg, type));
+
   // 清除未读
   const meta = getChatMeta(chatId);
   if (meta.unread) {
@@ -381,7 +568,11 @@ export async function renderChatView(container, chatId) {
 
   // ---- 事件绑定 ----
   sendBtn.addEventListener('click', doSend);
-  input.addEventListener('input', () => { autosize(); updateComposerState(); });
+  input.addEventListener('input', () => { autosize(); updateComposerState(); checkMentionTrigger(); });
+  input.addEventListener('blur', () => setTimeout(hideMentionMenu, 180));
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { hideMentionMenu(); clearQuote(); }
+  });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !window.matchMedia('(pointer: coarse)').matches) {
       e.preventDefault();
@@ -461,6 +652,7 @@ function insertEmojiAt(input, emoji) {
 export function destroy() {
   for (const fn of cleanup) fn();
   cleanup = [];
+  hideMentionMenu();
   if (view) {
     scrollPos.set(view.chatId, view.msgArea.scrollTop);
     setActiveChat(null);

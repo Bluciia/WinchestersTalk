@@ -98,9 +98,21 @@ async function notifyArrival(chatId, msg) {
   }
 }
 
-export async function sendUserMessage(chatId, text) {
+export async function sendUserMessage(chatId, text, opts = {}) {
   const content = String(text || '').trim();
   if (!content) return { ok: false, error: '消息为空' };
+  // 结构化路由信息：@ 提及（内部 ID）与引用（原消息快照）独立保存，与文本分离
+  const mentions = Array.isArray(opts.mentions)
+    ? [...new Set(opts.mentions.filter((x) => x === 'sam' || x === 'dean' || x === 'all'))]
+    : [];
+  const quote = opts.quote && opts.quote.messageId
+    ? {
+        messageId: String(opts.quote.messageId).slice(0, 64),
+        speaker: opts.quote.speaker === 'sam' || opts.quote.speaker === 'dean' || opts.quote.speaker === 'user' ? opts.quote.speaker : 'user',
+        content: String(opts.quote.content || '').slice(0, 200),
+        ts: Number(opts.quote.ts) || 0,
+      }
+    : null;
   // 用户消息先持久化（权威历史先行）
   const msg = await addMessage({
     chatId,
@@ -108,11 +120,18 @@ export async function sendUserMessage(chatId, text) {
     content,
     ts: Date.now(),
     status: 'ok',
+    meta: {
+      ...(mentions.length ? { mentions } : {}),
+      ...(quote ? { quote } : {}),
+    },
   });
   emit('message-added', { chatId, message: msg });
   updateChatMeta(chatId, { lastUserTs: msg.ts }).catch(() => {});
   // 生成请求一律排队（用户消息不允许被丢弃）
-  scheduleRound(chatId, { kind: 'user', text: content, userMsgId: msg.id, userMsgTs: msg.ts }, { queueIfBusy: true })
+  scheduleRound(chatId, {
+    kind: 'user', text: content, userMsgId: msg.id, userMsgTs: msg.ts,
+    mentions, quoteSpeaker: quote ? quote.speaker : null,
+  }, { queueIfBusy: true })
     .catch(() => {});
   return { ok: true, message: msg };
 }
@@ -286,6 +305,7 @@ export async function runRound(chatId, trigger) {
     diag.summaryChars = (getChatMeta(chatId).summary || '').length;
     const ctx = await buildRoundContext({ chatId, trigger, memories, recentMessages: recent, turnId });
     diag.speakers = ctx.allowedSpeakers;
+    diag.routing = ctx.routing;
 
     // 调度决定这轮谁都不回（闲聊短句小概率）：本地跳过 API，给系统提示（不伪造回复）
     if (isGroup && Array.isArray(ctx.allowedSpeakers) && ctx.allowedSpeakers.length === 0) {
@@ -303,10 +323,13 @@ export async function runRound(chatId, trigger) {
 
     if (isGroup) {
       emit('typing', { chatId, speaker: ctx.allowedSpeakers[0] });
+      // 可被 AI 引用的近期消息（id → 消息），供 quoteMessageId 校验与快照
+      const quotableMap = new Map(recent.filter((m) => m.speaker !== 'system' && !m.meta?.hidden).slice(-12).map((m) => [m.id, m]));
+      const quotableIds = new Set(quotableMap.keys());
       const first = await streamChat({ system: ctx.system, messages: ctx.transcript, signal: ac.signal, jsonMode: true });
       let msgs;
       try {
-        msgs = parseGroupMessages(first.text, ctx.allowedSpeakers);
+        msgs = parseGroupMessages(first.text, ctx.allowedSpeakers, quotableIds);
       } catch (e1) {
         emit('typing', { chatId, speaker: null });
         const repair = [
@@ -316,14 +339,15 @@ export async function runRound(chatId, trigger) {
         ];
         const second = await streamChat({ system: ctx.system, messages: repair, signal: ac.signal, jsonMode: true });
         try {
-          msgs = parseGroupMessages(second.text, ctx.allowedSpeakers);
+          msgs = parseGroupMessages(second.text, ctx.allowedSpeakers, quotableIds);
         } catch (e2) {
           throw new Error(`模型输出无法解析为合法消息（已自动重试一次）。可在设置中换模型后点重试。原始错误：${e2.message}`);
         }
       }
       emit('typing', { chatId, speaker: null });
-      // 用户基准时间：本轮用户消息之后出现的用户新消息 = 过期请求，应让位
-      const userBaselineTs = trigger.userMsgTs || startedAt;
+      // 让位基准：只对【本轮生成期间】新到的用户消息让位（startedAt 在排队等待之后，
+      // 因此排队在前面的用户消息不会误杀本轮——它们会正常先后各自生成）
+      const userBaselineTs = startedAt - 1;
       for (const m of msgs) {
         const delay = Math.min(1600, Math.max(400, m.content.length * 15));
         emit('typing', { chatId, speaker: m.speaker });
@@ -336,10 +360,17 @@ export async function runRound(chatId, trigger) {
           diag.result = 'superseded';
           break;
         }
+        // AI 引用：quoteMessageId → 原消息快照
+        let aiQuote = null;
+        if (m.quoteMessageId) {
+          const orig = quotableMap.get(m.quoteMessageId);
+          if (orig) aiQuote = { messageId: orig.id, speaker: orig.speaker, content: String(orig.content).slice(0, 200), ts: orig.ts };
+        }
         const saved = await addMessage({
           chatId, speaker: m.speaker, content: m.content, ts: Date.now(), status: 'ok',
-          meta: { turnId, requestId: diag.requestId },
+          meta: { turnId, requestId: diag.requestId, ...(aiQuote ? { quote: aiQuote } : {}) },
         });
+        if (aiQuote) quotableMap.set(saved.id, saved);
         emit('typing', { chatId, speaker: null });
         emit('message-added', { chatId, message: saved });
         roundMsgs.push(saved);

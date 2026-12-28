@@ -40,26 +40,53 @@ export function detectMentions(text, addresses = {}) {
 }
 
 /**
- * @param {object} opts
- *  - userText: 用户这条消息（nudge 时为空）
- *  - lastPrimary: 上一轮首先发言的角色 'sam' | 'dean' | null
- *  - addresses: 称呼设置（用于识别点名）
- *  - rng: 随机源（测试可注入）
- * @returns {{speakers:string[], maxMessages:number, skip:boolean}}
+ * 群聊发言路由。
+ * 优先级（结构化信息优先于文本猜测）：
+ *   1. mentions（@ 提及，内部 ID）——'all' 表示 @所有人（双人都可参与，不强制）
+ *   2. quoteSpeaker（引用消息的发送者，仅当没有 @ 时作为主要对象）
+ *   3. 文本点名（@sam / 名字 / 称呼，历史行为兜底）
+ *   4. 轮换 + 概率双人
+ * @ 提及与引用独立：引用 Sam 的消息同时 @Dean → 主要回复者是 Dean。
  */
 export function decideGroupReply(opts = {}) {
-  const { userText, lastPrimary = null, addresses = {}, rng = Math.random } = opts;
+  const { userText, lastPrimary = null, addresses = {}, rng = Math.random, mentions = null, quoteSpeaker = null } = opts;
+
+  // ---- 结构化 @ 提及（最高优先级） ----
+  const ids = Array.isArray(mentions) ? mentions.filter((x) => x === 'sam' || x === 'dean' || x === 'all') : [];
+  if (ids.includes('all')) {
+    return { speakers: ['sam', 'dean'], maxMessages: 4, routedBy: 'mention-all' };
+  }
+  const named = ids.filter((x) => x !== 'all');
+  if (named.length >= 2) {
+    return { speakers: [named[0], named[1]], maxMessages: 4, routedBy: 'mention' };
+  }
+  if (named.length === 1) {
+    const primary = named[0];
+    const other = primary === 'sam' ? 'dean' : 'sam';
+    const speakers = [primary];
+    if (rng() < 0.22) speakers.push(other); // 未被提及的人仍可自然插话
+    return { speakers, maxMessages: 3, routedBy: 'mention' };
+  }
+
+  // ---- 引用（没有 @ 时，引用对象作为主要回复者） ----
+  if (quoteSpeaker === 'sam' || quoteSpeaker === 'dean') {
+    const other = quoteSpeaker === 'sam' ? 'dean' : 'sam';
+    const speakers = [quoteSpeaker];
+    if (rng() < 0.22) speakers.push(other);
+    return { speakers, maxMessages: 3, routedBy: 'quote' };
+  }
+
+  // ---- 文本兜底（历史行为） ----
   const m = detectMentions(userText, addresses);
   let speakers = [];
 
   // 闲聊短句且没点名：小概率两人都没接话（本地跳过 API，给系统提示而非伪造回复）
   const text = String(userText || '');
   if (!m.sam && !m.dean && text.length > 0 && text.length <= 6 && rng() < 0.12) {
-    return { speakers: [], maxMessages: 0, skip: true };
+    return { speakers: [], maxMessages: 0, skip: true, routedBy: 'skip' };
   }
 
   if (m.sam && m.dean) {
-    // 两个都点了名：按提及顺序发言
     speakers = m.samAt <= m.deanAt ? ['sam', 'dean'] : ['dean', 'sam'];
   } else if (m.sam) {
     speakers = ['sam'];
@@ -68,7 +95,6 @@ export function decideGroupReply(opts = {}) {
     speakers = ['dean'];
     if (rng() < 0.22) speakers.push('sam');
   } else {
-    // 没点名：跟上一轮错开，偶尔两个人都聊
     const primary = lastPrimary === 'sam' ? 'dean' : 'sam';
     const other = primary === 'sam' ? 'dean' : 'sam';
     speakers = rng() < 0.3 ? [primary, other] : [primary];
@@ -76,6 +102,7 @@ export function decideGroupReply(opts = {}) {
   return {
     speakers,
     maxMessages: speakers.length > 1 ? 4 : 3,
+    routedBy: 'text',
   };
 }
 

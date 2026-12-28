@@ -86,12 +86,17 @@ function messageFromObject(item) {
   if (sp !== 'sam' && sp !== 'dean') return null; // 未知发言者：丢弃该条，不强行映射
   const content = String(item.content ?? item.text ?? item.message ?? '').trim();
   if (!content) return null;
-  return { speaker: sp, content };
+  const out = { speaker: sp, content };
+  // 模型可选的引用：只在后续校验（quotableMap 存在且含此 id）时保留
+  const qid = item.quoteMessageId ?? item.quoteId ?? item.replyTo;
+  if (qid && typeof qid === 'string') out.quoteMessageId = qid.slice(0, 64);
+  return out;
 }
 
 // 群聊输出解析：容错优先，绝不因单条异常报废整轮。
 // allowed 参数仅用于提示词层的节奏提示，这里固定接受 sam/dean（模型临时换人属正常）。
-export function parseGroupMessages(raw, allowed = ['sam', 'dean']) {
+// quotableIds：本轮上下文中可被引用的消息 id 集合（模型输出 quoteMessageId 时校验用）。
+export function parseGroupMessages(raw, allowed = ['sam', 'dean'], quotableIds = null) {
   void allowed;
   const text = String(raw || '').trim();
   if (!text) throw new ParseError('模型返回了空内容', 'empty');
@@ -117,6 +122,7 @@ export function parseGroupMessages(raw, allowed = ['sam', 'dean']) {
 
   const out = [];
   let dropped = 0;
+  const quotSet = quotableIds instanceof Set ? quotableIds : (Array.isArray(quotableIds) ? new Set(quotableIds) : null);
   for (const item of arr) {
     if (typeof item === 'string') {
       // 纯字符串数组：无法归属发言者，丢弃
@@ -125,6 +131,10 @@ export function parseGroupMessages(raw, allowed = ['sam', 'dean']) {
     }
     const msg = messageFromObject(item);
     if (msg) {
+      // 引用校验：id 不在可引用集合里 → 丢弃引用保留消息
+      if (msg.quoteMessageId && (!quotSet || !quotSet.has(msg.quoteMessageId))) {
+        delete msg.quoteMessageId;
+      }
       out.push(msg);
       if (out.length >= 6) break;
     } else {
