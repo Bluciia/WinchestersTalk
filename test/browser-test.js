@@ -357,7 +357,7 @@ async function main2() {
     // 离线发消息：必须明确报错，绝不伪造 AI 回复
     const offlineSend = await text(`(async () => {
       const c = await import('/src/chat/controller.js');
-      await c.sendUserMessage('group', '离线测试消息');
+      await c.sendUserMessage('group', '这条离线测试消息足够长不会触发跳过');
       await new Promise((r) => setTimeout(r, 800));
       const db = await import('/src/storage/db.js');
       const msgs = await db.getMessages('group');

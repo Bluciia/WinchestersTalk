@@ -92,11 +92,41 @@ const server = http.createServer((req, res) => {
     if (model === 'group-model') {
       return sendAny(res, isGemini, ['[{"speaker":"sam","content":"第一条"},{"speaker":"dean","content":"第二条"}]']);
     }
+    if (model === 'fancy-speakers') {
+      // 全名/大写/空消息混排：应保留两条有效消息且保持顺序
+      return sendAny(res, isGemini, ['[{"speaker":"Sam Winchester","content":"全名回复","emotion":"gentle"},{"speaker":"DEAN","content":""},{"speaker":"sam","content":"小写回复"}]']);
+    }
+    if (model === 'truncated-json') {
+      // 模拟 max_tokens 截断：JSON 没写完
+      return sendAny(res, isGemini, ['[{"speaker":"sam","content":"截断前内容"},{"speaker":"dean","content":"第二']);
+    }
+    if (model === 'single-object') {
+      return sendAny(res, isGemini, ['{"speaker":"dean","content":"单对象回复"}']);
+    }
+    if (model === 'wrapped-text') {
+      return sendAny(res, isGemini, ['好的，以下是回复：\n[{"speaker":"sam","content":"包裹JSON"}]\n希望有帮助']);
+    }
+    if (model === 'refuse-me') {
+      // OpenAI 形式的 refusal 字段
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.write(sseChunk({ choices: [{ index: 0, delta: { refusal: '内容不合适' } }] }));
+      res.end();
+      return;
+    }
+    if (model === 'quota-out') {
+      res.writeHead(402, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: 'insufficient quota (mock)' } }));
+    }
+    if (model === 'rate-quota') {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: 'You exceeded your current quota (mock)' } }));
+    }
     if (model === 'empty-model') {
       return sendAny(res, isGemini, ['']);
     }
-    // 默认：把收到的最后一条用户消息回显，验证传输链路
-    return sendAny(res, isGemini, [`echo:${String(lastContent).slice(0, 40)}`]);
+    // 默认：把收到的最后一条用户消息回显（附带 response_format 标记，验证 jsonMode 透传）
+    const jm = json.response_format ? 'jsonmode:' : '';
+    return sendAny(res, isGemini, [`${jm}echo:${String(lastContent).slice(0, 40)}`]);
   });
 });
 

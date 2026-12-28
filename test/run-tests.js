@@ -8,8 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const APP_PORT = 4310;
-const MOCK_PORT = 4311;
+const APP_PORT = Number(process.env.WF_TEST_PORT || 4571);
+const MOCK_PORT = Number(process.env.WF_TEST_MOCK_PORT || 4572);
 const BASE = `http://127.0.0.1:${APP_PORT}`;
 
 const results = [];
@@ -94,9 +94,55 @@ async function unitTests() {
   record('parse: 拒绝替用户发言', threw2);
   let threw3 = false;
   try { parseGroupMessages('[{"speaker":"cas","content":"名单外"}]', ['sam', 'dean']); } catch { threw3 = true; }
-  record('parse: 拒绝名单外发言者', threw3);
+  record('parse: 未知发言者丢弃且不强行映射', threw3);
   record('parse: 过滤空内容',
     parseGroupMessages('[{"speaker":"sam","content":""},{"speaker":"sam","content":"ok"}]', ['sam', 'dean']).length === 1);
+
+  // 第二阶段补充：解析兼容性增强
+  const { normalizeSpeaker, ParseError } = await import('../src/chat/parse.js');
+  record('parse: 角色名统一映射', normalizeSpeaker('Sam') === 'sam'
+    && normalizeSpeaker('SAM WINCHESTER') === 'sam' && normalizeSpeaker('Sammy') === 'sam'
+    && normalizeSpeaker('山姆') === 'sam' && normalizeSpeaker('Dean Winchester') === 'dean'
+    && normalizeSpeaker('迪恩') === 'dean');
+  record('parse: 未知名字不映射', normalizeSpeaker('Castiel') === 'castiel' && normalizeSpeaker('') === null);
+  const mixed = parseGroupMessages('[{"speaker":"Sam Winchester","content":"A"},{"speaker":"DEAN","content":""},{"speaker":"sam","content":"B"}]');
+  record('parse: 单条无效不报废整轮且保序',
+    mixed.length === 2 && mixed[0].content === 'A' && mixed[1].content === 'B');
+  record('parse: 单对象返回', parseGroupMessages('{"speaker":"dean","content":"单条"}')[0].content === '单条');
+  record('parse: JSON 前后多余文字', parseGroupMessages('好的，如下：\n[{"speaker":"sam","content":"包裹"}]\n希望有帮助')[0].content === '包裹');
+  const trunc = parseGroupMessages('[{"speaker":"sam","content":"截断前内容"},{"speaker":"dean","content":"第二');
+  record('parse: 截断 JSON 自动修复', trunc.length >= 1 && trunc[0].content === '截断前内容');
+  record('parse: 可选字段被忽略', parseGroupMessages('[{"speaker":"sam","content":"C","emotion":"gentle","action":null}]')[0].content === 'C');
+  record('parse: {data:[...]} 包装', parseGroupMessages('{"data":[{"speaker":"dean","content":"D"}]}')[0].content === 'D');
+  let emptyErr = null;
+  try { parseGroupMessages(''); } catch (e) { emptyErr = e; }
+  record('parse: 空输出错误码区分', emptyErr instanceof ParseError && emptyErr.code === 'empty');
+  let valErr = null;
+  try { parseGroupMessages('[{"speaker":"user","content":"x"}]'); } catch (e) { valErr = e; }
+  record('parse: 校验失败错误码区分', valErr instanceof ParseError && valErr.code === 'validation');
+
+  // 错误码 → 友好文案
+  const { friendlyError } = await import('../src/chat/controller.js');
+  record('friendly: 网络错误', friendlyError('network') === '连接失败，请稍后重试。');
+  record('friendly: 鉴权错误', friendlyError('auth').includes('API 配置'));
+  record('friendly: 额度不足', friendlyError('quota').includes('额度'));
+  record('friendly: 模型拒绝', friendlyError('refused').includes('无法生成'));
+  record('friendly: 格式异常', friendlyError('parse').includes('遇到问题'));
+
+  // 风格检测（P2）
+  const { detectStyleNudge } = await import('../src/chat/prompt.js');
+  record('style: 元话语触发提醒', detectStyleNudge([
+    { speaker: 'sam', content: '记一笔' }, { speaker: 'dean', content: '今天不错' }, { speaker: 'sam', content: '值得记下来' },
+  ]).includes('元话语'));
+  record('style: 重复开场白触发', detectStyleNudge([
+    { speaker: 'sam', content: '今天的派不错' }, { speaker: 'dean', content: '今天的咖啡不错' }, { speaker: 'sam', content: '今天的天气不错' },
+  ]).includes('开头'));
+  record('style: 连续超短消息触发', detectStyleNudge([
+    { speaker: 'sam', content: '行' }, { speaker: 'dean', content: '好' }, { speaker: 'sam', content: '懂' },
+  ]).includes('超短'));
+  record('style: 正常对话不触发', detectStyleNudge([
+    { speaker: 'sam', content: '我把车保养做完了' }, { speaker: 'dean', content: '干得漂亮，油换了吗？' }, { speaker: 'sam', content: '换了，用的全合成' },
+  ]) === '');
 
   // parseMemoryJSON
   record('memjson: 对象结构', parseMemoryJSON('{"memories":[{"content":"她考试进步了","importance":4,"people":["user"]}]}').length === 1);
@@ -341,6 +387,55 @@ async function integrationTests() {
     && netErr.data.message.includes(`127.0.0.1:${MOCK_PORT}`) && !netErr.data.message.includes('OpenAI 接口')),
   netErr?.data?.message?.slice(0, 80));
 
+  // 第二阶段补充：错误分类 / 拒绝 / 额度 / jsonMode
+  const rRefuse = await postChat({ provider: 'openai', model: 'refuse-me', baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`, system: 's', messages: [{ role: 'user', content: 'x' }] });
+  const refuseErr = rRefuse.events.find((e) => e.event === 'error');
+  record('chat: 模型拒绝识别为 refused（非解析错误）', Boolean(refuseErr && refuseErr.data.code === 'refused' && !rRefuse.events.some((e) => e.event === 'retry')),
+  refuseErr?.data?.message?.slice(0, 40));
+
+  const rQuota = await postChat({ provider: 'openai', model: 'quota-out', baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`, system: 's', messages: [{ role: 'user', content: 'x' }] });
+  const quotaErr = rQuota.events.find((e) => e.event === 'error');
+  record('chat: 402 额度不足识别为 quota 且不重试', Boolean(quotaErr && quotaErr.data.code === 'quota' && !rQuota.events.some((e) => e.event === 'retry')));
+
+  const rRateQ = await postChat({ provider: 'openai', model: 'rate-quota', baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`, system: 's', messages: [{ role: 'user', content: 'x' }] });
+  const rqErr = rRateQ.events.find((e) => e.event === 'error');
+  record('chat: 429 配额类消息识别为 quota', Boolean(rqErr && rqErr.data.code === 'quota' && !rRateQ.events.some((e) => e.event === 'retry')));
+
+  const rAuth2 = await postChat({ provider: 'openai', model: 'auth-fail', baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`, system: 's', messages: [{ role: 'user', content: 'x' }] });
+  const auth2Err = rAuth2.events.find((e) => e.event === 'error');
+  record('chat: 401 识别为 auth 且不重试', Boolean(auth2Err && auth2Err.data.code === 'auth' && !rAuth2.events.some((e) => e.event === 'retry')));
+
+  const rJM = await postChat({ provider: 'openai', model: 'echo-model', baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`, system: 'JSON test', messages: [{ role: 'user', content: 'jm' }], jsonMode: true });
+  const jmText = rJM.events.filter((e) => e.event === 'delta').map((e) => e.data.text).join('');
+  record('chat: jsonMode 透传 response_format', jmText.startsWith('jsonmode:'), jmText.slice(0, 30));
+  const rNoJM = await postChat({ provider: 'openai', model: 'echo-model', baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`, system: 'test', messages: [{ role: 'user', content: 'jm2' }] });
+  const nojmText = rNoJM.events.filter((e) => e.event === 'delta').map((e) => e.data.text).join('');
+  record('chat: 默认不带 response_format', !nojmText.startsWith('jsonmode'));
+
+  // P1：Key 持久化跨重启（文件后端）
+  const PERSIST_PORT = Number(process.env.WF_TEST_PERSIST_PORT || 4573);
+  const env1 = { ...process.env, ZHIPU_API_KEY: '', OPENAI_API_KEY: 'x', PORT: String(PERSIST_PORT), HOST: '127.0.0.1', KEYS_FILE: '/tmp/wf-keys-persist.json' };
+  try { fs.unlinkSync('/tmp/wf-keys-persist.json'); } catch { /* noop */ }
+  const srv1 = spawn('node', ['server/server.js'], { env: env1, stdio: 'ignore' });
+  for (let i = 0; i < 40; i++) { try { if ((await fetch(`http://127.0.0.1:${PERSIST_PORT}/api/health`)).ok) break; } catch { /* 等待 */ } await sleep(250); }
+  await fetch(`http://127.0.0.1:${PERSIST_PORT}/api/config/key`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'zhipu', key: 'persist-test-key-1234567890' }),
+  });
+  srv1.kill();
+  await sleep(600);
+  const srv2 = spawn('node', ['server/server.js'], { env: env1, stdio: 'ignore' });
+  let cfgAfterRestart = null;
+  for (let i = 0; i < 40; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${PERSIST_PORT}/api/config`);
+      if (r.ok) { cfgAfterRestart = await r.json(); break; }
+    } catch { /* 等待 */ }
+    await sleep(250);
+  }
+  srv2.kill();
+  record('持久化: 服务重启后网页保存的 Key 仍在', Boolean(cfgAfterRestart && cfgAfterRestart.providers.zhipu.configured === true));
+
   // chat: 未配置 Key 的服务商 → 400 且提示环境变量
   const r4 = await postChat({
     provider: 'anthropic',
@@ -535,11 +630,14 @@ async function main() {
     for (let i = 0; i < 40; i++) {
       try {
         const r = await fetch(`${BASE}/api/health`);
-        if (r.ok) { up = true; break; }
+        if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
+          const j = await r.json();
+          if (j.ok === true) { up = true; break; }
+        }
       } catch { /* 等待启动 */ }
       await sleep(250);
     }
-    if (!up) throw new Error('应用服务未能在 10s 内启动');
+    if (!up) throw new Error(`应用服务未能在 10s 内启动（检查端口 ${APP_PORT} 是否被其他程序占用）`);
     await integrationTests();
   } finally {
     mock.kill();

@@ -6,13 +6,12 @@
 // 职责：路由 / CORS / 访问令牌认证 / 限流 / SSE 流式 / 业务接口
 // ============================================================
 import { ChatError, sleep } from './lib/http.js';
-import { initKeys, setStoredKey } from './lib/keys.js';
+import { initKeys, setStoredKey, ensureKeysReady } from './lib/keys.js';
 import { SERVER_VERSION } from './lib/version.js';
 import { getProvider, providerApiKey, providerStatus } from './providers/index.js';
 
-// 网页保存的 Key 存放位置：Netlify 只读文件系统 → /tmp（实例存活期内有效）
-const ON_NETLIFY = Boolean(process.env.NETLIFY);
-initKeys(process.env.KEYS_FILE || (ON_NETLIFY ? '/tmp/wf-keys.json' : new URL('./config.local.json', import.meta.url).pathname));
+// 网页保存的 Key：本地→文件；Netlify→Blobs（跨实例持久）/tmp 兜底
+initKeys(process.env.KEYS_FILE || (process.env.NETLIFY ? '/tmp/wf-keys-fallback.json' : new URL('./config.local.json', import.meta.url).pathname));
 
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -146,19 +145,37 @@ function chatStreamResponse(request, body) {
       try {
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           try {
-            const gen = p.stream({ apiKey: key, baseUrl, model, system, messages, maxTokens, temperature, signal: request.signal });
+            const gen = p.stream({ apiKey: key, baseUrl, model, system, messages, maxTokens, temperature, signal: request.signal, jsonMode: body.jsonMode === true });
+            let refused = '';
+            let truncated = false;
             for await (const ev of withTimeout(gen, idleMs, totalMs)) {
               if (closed) break;
-              if (ev.type === 'delta' && ev.text) send('delta', { text: ev.text });
+              if (ev.type === 'delta' && ev.text) { state.emitted = true; send('delta', { text: ev.text }); }
               else if (ev.type === 'usage') send('usage', { input: ev.input, output: ev.output });
+              else if (ev.type === 'refusal') refused = refused || ev.text || 'refusal';
+              else if (ev.type === 'truncated') truncated = true;
             }
             if (closed) { controller.close(); return; }
-            send('done', { attempts: attempt, model, provider: p.id });
+            // 模型明确拒绝（安全审核等）：不重试、不当作格式错误
+            if (refused && !state.emitted) {
+              send('error', { message: `模型拒绝了这次请求（${refused}）`, code: 'refused', status: 200, partial: false });
+              controller.close();
+              return;
+            }
+            // 截断且一个字都没吐出来：提示加长生成长度
+            if (truncated && !state.emitted) {
+              send('error', { message: '输出被截断（达到生成长度上限且没有内容）——可在设置中调大生成长度', code: 'truncated', status: 200, partial: false });
+              controller.close();
+              return;
+            }
+            if (truncated) send('notice', { type: 'truncated' }); // 有部分内容：交给客户端解析（会自动修复截断的 JSON）
+            send('done', { attempts: attempt, model, provider: p.id, truncated });
             controller.close();
             return;
           } catch (e) {
             lastErr = e;
             const aborted = request.signal?.aborted;
+            // 重试策略：仅网络/超时/限流可重试一次；鉴权、额度、拒绝、格式类错误绝不重试
             const canRetry = !state.emitted && !closed && !aborted
               && (e.retryable === true || e.code === 'timeout' || e.code === 'network')
               && attempt < maxAttempts;
@@ -230,6 +247,7 @@ async function configTestResponse(request, body) {
 
 // ---------- 主入口 ----------
 export async function handleApiRequest(request) {
+  await ensureKeysReady(); // Blobs 异步加载（幂等；本地文件已在 init 同步读取）
   const url = new URL(request.url);
   const sub = apiSubPath(url.pathname);
   if (sub === null) {
@@ -289,13 +307,15 @@ export async function handleApiRequest(request) {
       }
       const { persistStatus } = await setStoredKey(p.id, key);
       const msgBase = key ? 'Key 已保存，立即生效（无需重启）' : 'Key 已清除';
+      let extra = '';
+      if (persistStatus === 'blobs') extra = '（已长期保存，跨实例有效）';
+      else if (persistStatus === 'file') extra = '（保存在本机后端文件）';
+      else extra = `——注意：当前环境无法持久保存网页填写的 Key，实例回收后会失效，建议配置到环境变量 ${p.envKey}`;
       return jsonResponse(request, {
         ok: true, provider: p.id, configured: Boolean(providerApiKey(p)),
-        persisted: persistStatus !== 'failed',
-        ephemeral: persistStatus === 'ephemeral',
-        message: persistStatus === 'ephemeral'
-          ? `${msgBase}——注意：当前部署环境（如 Netlify）无法长期保存网页填写的 Key，实例回收后会失效，建议配置到环境变量 ${p.envKey}`
-          : msgBase,
+        persisted: persistStatus !== 'memory',
+        ephemeral: persistStatus === 'memory',
+        message: msgBase + extra,
       });
     }
     return jsonResponse(request, { error: `未定义的接口：${route}` }, 404);

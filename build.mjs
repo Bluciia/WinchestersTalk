@@ -61,7 +61,7 @@ function addModule(id) {
 
   // export 声明 → 普通声明，收集导出名
   const exportNames = [];
-  code = code.replace(/^export\s+(async\s+function|function|const|let|var)\s+([A-Za-z_$][\w$]*)/gm, (_m, kw, name) => {
+  code = code.replace(/^export\s+(async\s+function|function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm, (_m, kw, name) => {
     exportNames.push(name);
     return `${kw} ${name}`;
   });

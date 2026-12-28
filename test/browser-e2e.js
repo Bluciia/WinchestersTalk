@@ -190,7 +190,9 @@ async function main() {
       return 'sent';
     })()`);
     const errShown = await until(`document.querySelector('.sys-error') ? document.querySelector('.sys-error').textContent : ''`, 25000);
-    record('场景5: API 失败显示明确错误（不伪造回复）', /Incorrect API key/.test(String(errShown)), String(errShown).slice(0, 80));
+    record('场景5: API 失败显示友好文案（不伪造回复）', /API 配置似乎有问题/.test(String(errShown)), String(errShown).slice(0, 80));
+    const hasDetail = await text(`Boolean(document.querySelector('.sys-error-detail')) && Boolean(document.querySelector('.btn-detail-toggle'))`);
+    record('场景5: 提供错误详情入口（技术信息不进气泡）', hasDetail === true);
     const retryBtn = await text(`Boolean(document.querySelector('.btn-retry'))`);
     record('场景5: 提供重试按钮', retryBtn === true);
 
@@ -319,6 +321,68 @@ async function main() {
       } catch (e) { return 'ERR:' + e.message; }
     })()`);
     record('场景10: 私聊记忆默认隔离+手动共享', privacy === 'OK', String(privacy).slice(0, 60));
+
+    // ---- 场景 12（补充）：解析兼容性——全名/大写/空消息/截断/单对象/包裹文本 ----
+    const parseVariants = await text(`(async () => {
+      try {
+        const { parseGroupMessages } = await import('/src/chat/parse.js');
+        const fancy = parseGroupMessages('[{"speaker":"Sam Winchester","content":"全名回复","emotion":"x"},{"speaker":"DEAN","content":""},{"speaker":"sam","content":"小写回复"}]');
+        const trunc = parseGroupMessages('[{"speaker":"sam","content":"截断前内容"},{"speaker":"dean","content":"第二');
+        const single = parseGroupMessages('{"speaker":"dean","content":"单对象回复"}');
+        const wrapped = parseGroupMessages('好的，如下：\\n[{"speaker":"sam","content":"包裹JSON"}]\\n希望有帮助');
+        return JSON.stringify({
+          fancy: fancy.length === 2 && fancy[0].speaker === 'sam' && fancy[1].content === '小写回复',
+          trunc: trunc.length === 1 && trunc[0].content === '截断前内容',
+          single: single[0].content === '单对象回复',
+          wrapped: wrapped[0].content === '包裹JSON',
+        });
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let pvOk = false;
+    let pvDetail = String(parseVariants);
+    try {
+      const j = JSON.parse(parseVariants);
+      pvOk = j.fancy && j.trunc && j.single && j.wrapped;
+      pvDetail = `全名映射:${j.fancy} 截断修复:${j.trunc} 单对象:${j.single} 包裹文本:${j.wrapped}`;
+    } catch { /* 保持 */ }
+    record('场景12: 浏览器内解析兼容全通过', pvOk, pvDetail);
+
+    // ---- 场景 13（补充）：mock 上游走真实控制器的兼容模型 ----
+    await text(`(async () => {
+      const st = await import('/src/settings/state.js');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'fancy-speakers', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      const c = await import('/src/chat/controller.js');
+      const r = await c.sendUserMessage('group', '兼容性测试：Sam 和 dean 都在吗');
+      return r.ok ? 'sent' : 'ERR:' + r.error;
+    })()`);
+    const fancyRound = await until(`(async () => {
+      const db = await import('/src/storage/db.js');
+      const msgs = await db.getMessages('group');
+      const tail = msgs.slice(-4);
+      const hasFancy = tail.some(m => m.speaker === 'sam' && m.content === '全名回复');
+      const hasLower = tail.some(m => m.speaker === 'sam' && m.content === '小写回复');
+      return (hasFancy && hasLower) ? 'ok' : '';
+    })()`, 30000);
+    record('场景13: 全名/大写发言者经真实 API 链路正确映射', fancyRound === 'ok');
+    await text(`(async () => {
+      const st = await import('/src/settings/state.js');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'truncated-json', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      const c = await import('/src/chat/controller.js');
+      const r = await c.sendUserMessage('group', '截断测试');
+      return r.ok ? 'sent' : 'ERR:' + r.error;
+    })()`);
+    const truncRound = await until(`(async () => {
+      const db = await import('/src/storage/db.js');
+      const msgs = await db.getMessages('group');
+      return msgs.some(m => m.speaker === 'sam' && m.content === '截断前内容') ? 'ok' : '';
+    })()`, 30000);
+    record('场景13: 截断 JSON 修复后成功入库', truncRound === 'ok');
+    // 恢复 group-model
+    await text(`(async () => {
+      const st = await import('/src/settings/state.js');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      return 'restored';
+    })()`);
 
     // ---- 场景 11（第二阶段）：主动聊天 ----
     await navigate(`${APP}/#/settings/proactive`);

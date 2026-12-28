@@ -87,7 +87,7 @@ function memorySection(memories, viewer) {
 }
 
 export function buildSystemPrompt(opts) {
-  const { mode, canon, memories, summary, trigger = {}, allowedSpeakers = ['sam', 'dean'], maxMessages = 3, avoidTopics = [] } = opts;
+  const { mode, canon, memories, summary, trigger = {}, allowedSpeakers = ['sam', 'dean'], maxMessages = 3, avoidTopics = [], styleNudge = '' } = opts;
   const settings = getSettings();
   const addresses = effectiveAddresses(canon);
   const r = canon.relationship || {};
@@ -147,6 +147,18 @@ export function buildSystemPrompt(opts) {
 
   L.push('【语言与口吻】用用户所用的语言回复（默认简体中文）。像真人发短信：口语、自然、可以有短句和不完整表达。不要用 markdown、不要标题列表。');
   L.push([
+    '【语言风格红线（最高优先级，逐条遵守）】',
+    '- 你在发短信，不是在写小说：禁止金句、禁止润色感、禁止文学腔',
+    '- 禁止元话语：「记一笔」「值得记下来」「值得纪念的一天」「我记住了」「这日子值得…」这类表达一律不许出现',
+    '- 普通小事就是普通小事：不总结意义、不升华、不给普通陈述赋予特殊价值',
+    '- 对话不收尾、不闭环：不要每次都以总结、安慰、鼓励或一个漂亮的问题结束；允许话题自然停在半截',
+    '- 禁止把单词或两字短语单独作为一条消息：「行。」「好。」「懂。」「嗯。」「记住了。」「嗯，确实。」——能用一个自然完整的句子说的，就合成一条消息，不要拆成碎片制造节奏',
+    '- 不要重复句式；不要连续几条消息用相同的开场方式；不要每次都安慰或解读用户的话',
+    '- 允许没有意义的日常闲聊存在，不强行让对话「看起来丰富」',
+    '- 你是原作人物在过日子，不是 AI 在生成标准答案',
+  ].join('\n'));
+  if (styleNudge) L.push(`【本轮风格提醒】${styleNudge}`);
+  L.push([
     '【emoji 使用规则（严格执行）】',
     '- emoji 必须贴合这句话的真实情绪，不是装饰、不是句号：翻白眼吐槽用 🙄，真的被逗笑才用 😂，宠溺亲昵用 ❤️，无语用 😑，馋了用 🥧',
     '- 自检标准：把 emoji 删掉，这句话的语气有没有变少？没有变少就不许加',
@@ -175,6 +187,43 @@ export function buildSystemPrompt(opts) {
   }
 
   return L.join('\n\n');
+}
+
+// 低优先级风格检查：扫描近期 AI 消息，发现重复开场白 / 元话语 / 碎片化倾向时注入提醒
+const BANNED_META = [/记一[笔笔]/, /值得记[下来住]/, /值得纪[念念]/, /我记住了/, /这[个天日][子]?.*值得/];
+
+export function detectStyleNudge(recentMessages) {
+  const aiMsgs = (recentMessages || [])
+    .filter((m) => (m.speaker === 'sam' || m.speaker === 'dean') && m.content && !m.meta?.hidden)
+    .slice(-10);
+  if (aiMsgs.length < 3) return '';
+  const notes = [];
+  // 元话语
+  const metaHits = aiMsgs.filter((m) => BANNED_META.some((re) => re.test(m.content)));
+  if (metaHits.length >= 1) notes.push('你最近说过「记一笔/值得记下来」这类元话语，本轮严禁再出现类似表达');
+  // 重复开场白（前2-4字相同且出现 ≥3 次）
+  const openers = new Map();
+  for (const m of aiMsgs) {
+    const k = m.content.trim().slice(0, 3);
+    if (k) openers.set(k, (openers.get(k) || 0) + 1);
+  }
+  for (const [k, n] of openers) {
+    if (n >= 3 && !/^[，。！？…]/.test(k)) {
+      notes.push(`「${k}…」这个开头最近用了 ${n} 次，换个方式开口`);
+      break;
+    }
+  }
+  // 碎片化：连续两条 ≤3 字
+  let frag = 0;
+  let maxFrag = 0;
+  for (const m of aiMsgs) {
+    if (m.content.trim().length <= 3) { frag += 1; maxFrag = Math.max(maxFrag, frag); } else frag = 0;
+  }
+  if (maxFrag >= 2) notes.push('最近连续出现超短消息，这轮用完整的自然句子，别拆碎片');
+  // 连续问句结尾
+  const qEnd = aiMsgs.filter((m) => /[？?]\s*$/.test(m.content.trim())).length;
+  if (qEnd >= 4) notes.push('最近太多消息以问句结尾，这轮减少提问');
+  return notes.join('；');
 }
 
 // 构建一轮对话的完整请求上下文
@@ -220,6 +269,7 @@ export async function buildRoundContext({ chatId, trigger, memories, recentMessa
     allowedSpeakers,
     maxMessages,
     avoidTopics,
+    styleNudge: detectStyleNudge(recentMessages),
   });
 
   const n = Math.max(6, settings.advanced.contextMessages || 30);

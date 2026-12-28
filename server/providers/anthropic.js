@@ -74,6 +74,7 @@ async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, te
 
   let inputTokens = 0;
   let outputTokens = 0;
+  let lastStop = '';
   let buffer = '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -99,6 +100,9 @@ async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, te
           inputTokens = j.message?.usage?.input_tokens || inputTokens;
         } else if (type === 'message_delta') {
           outputTokens = j.usage?.output_tokens || outputTokens;
+          const sr = j.delta?.stop_reason;
+          if (sr === 'refusal') lastStop = 'refusal';
+          if (sr === 'max_tokens') lastStop = 'max_tokens';
         } else if (type === 'error') {
           throw new ChatError(j.error?.message || '上游流式返回错误', { code: 'upstream_stream' });
         }
@@ -111,6 +115,8 @@ async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, te
   } finally {
     try { reader.releaseLock(); } catch { /* noop */ }
   }
+  if (lastStop === 'refusal') yield { type: 'refusal', text: 'refusal' };
+  if (lastStop === 'max_tokens') yield { type: 'truncated' };
   yield { type: 'usage', input: inputTokens, output: outputTokens };
 }
 

@@ -1,7 +1,61 @@
 # 第二阶段开发报告：角色体验与长期记忆系统
 
-日期：2026-12-28 ｜ 分支：`phase2-memory-ui`（已合并回 `main`）｜ 测试：157 项自动化全过
-（103 架构+单元+集成 / 38 浏览器 / 16 端到端，含本阶段新增 54 项）
+日期：2026-12-28（含同日补充任务）｜ 分支：`phase2-memory-ui`（已合并回 `main`）｜ 测试：187 项自动化全过
+（129 架构+单元+集成 / 38 浏览器 / 20 端到端；补充任务新增 30 项）
+
+---
+
+# 补充任务报告：API 稳定性、移动端 Key 持久化与语言风格（2026-12-28.2）
+
+## 每个问题的真实根因
+
+**P0 解析失败**：调度器的"期望发言者"被误用作解析白名单——轮到 Sam 时模型让 Dean 说话，Dean 的消息整条被丢；若模型只写了 Dean，整轮报废报「发言者不在允许名单内」。次要因素：'Sam Winchester' 全名、截断的 JSON、单对象返回、拒绝响应全部落进同一个笼统报错。
+**P1 手机 Key 丢失**：Netlify Functions 文件系统只读，网页保存的 Key 落在 /tmp——函数实例几分钟无请求即回收，/tmp 清空。（本地 `npm start` 用 config.local.json 文件，不受影响；设置页的保存流程经排查无状态覆盖/异步丢失问题。）
+**P2 AI 味**：提示词只有正向风格描述，缺少硬红线；无重复表达检测。
+
+## 修改文件
+
+`src/chat/parse.js`（重写：角色名映射/截断修复/单对象/包装结构/分级错误码 ParseError）、`server/providers/openai.js`（错误分类 auth/quota/rate、refusal/截断识别、原生 JSON 模式+不支持时自动降级重发）、`gemini.js`/`anthropic.js`（refusal/截断识别，Gemini 加 responseMimeType）、`server/core.js`（refused/truncated 事件处理、重试策略收紧、Key Blobs 就绪等待）、`server/lib/keys.js`（Netlify Blobs 持久化，文件/内存降级）、`src/chat/controller.js`（friendlyError 分类映射、错误 meta 存详情、群聊启用 jsonMode）、`src/chat/response.js`（jsonMode 透传、离线 code）、`src/chat/prompt.js`（语言风格红线 + detectStyleNudge 重复表达检测注入）、`data/characters/*.json`（Sam/Dean 专属风格红线）、`src/components/chat-view.js` + `base.css`（友好错误气泡 + 查看错误详情折叠）、`build.mjs`（支持 export class）。
+
+## API 解析改进（兼容矩阵）
+
+| 输入形态 | 处理 |
+|---|---|
+| 标准数组 / `{"messages":[...]}` / `{"data"...\ "reply"...}` 包装 | ✓ |
+| Markdown 代码块、JSON 前后多余文字 | ✓ 剥离 |
+| `Sam`/`SAM`/`Sam Winchester`/`Sammy`/山姆/萨姆 → `sam`；Dean 同理 | ✓ 统一映射 |
+| 未知发言者（如 Castiel）| 丢弃该条，**不强行映射** |
+| 单条消息对象（非数组）| ✓ 包装为一条 |
+| 混合有效/空消息 | 保留有效项，保持顺序 |
+| emotion/action 等额外字段 | 忽略 |
+| max_tokens 截断的 JSON | 截到最后一个完整对象并补闭合 |
+| OpenAI refusal / finish_reason=content_filter / Anthropic stop_reason=refusal / Gemini SAFETY | 识别为「模型拒绝」，不重试、不当解析错误 |
+
+原生 Structured Outputs：群聊请求对 OpenAI/DeepSeek/智谱发 `response_format:{"type":"json_object"}`（端点不支持时自动去掉重发一次），Gemini 用 `responseMimeType`；Anthropic 无原生 JSON 模式走兼容解析。
+
+## 错误分类与重试策略
+
+分类：network/timeout/auth/quota/rate_limited/refused/truncated/parse/validation/empty/upstream/offline/unauthorized。气泡显示友好文案（按任务书表格），技术详情存 `meta.errorDetail` + 控制台，气泡上有「查看错误详情」折叠。重试：仅 network/timeout/rate_limited 自动重试一次；auth/quota/refused/parse 类绝不重试；格式错误客户端追加一次修复请求；重试不重复落库（回复仅在解析成功后统一写库），用户消息在失败时保留。
+
+## 手机 Key 持久化测试结果
+
+- 本地文件后端：集成测试「服务重启后网页保存的 Key 仍在」通过（保存→kill→重启→configured=true）。
+- Netlify：接入 **Netlify Blobs**（函数运行时内置 KV，无需安装依赖，动态 import + 失败降级 /tmp）。保存后响应会标注「已长期保存，跨实例有效」。诚实说明：Blobs 代码路径无法在本地完整验证（需要真实 Netlify 运行时），逻辑上有文件/内存双降级，最坏情况回到旧行为并提示改用环境变量。**部署后请实测一次：保存 Key → 等 10 分钟 → 刷新设置页看是否仍显示已配置。**
+- 浏览器端设置（服务商/模型/令牌）在 IndexedDB，此前已有的持久化测试覆盖。
+
+## 语言风格修改
+
+提示词新增「语言风格红线（最高优先级）」9 条（禁元话语「记一笔/值得记下来/值得纪念/我记住了」、禁金句文学腔、普通小事不升华、对话不闭环、**禁止单字/两字短语单独成消息**、不重复句式、允许无意义闲聊…）；Sam：不总安慰/不总分析/不说教/不堆心理学措辞；Dean：不是每句有笑点/不滥用夸张比喻/该认真能认真。新增 `detectStyleNudge`：每轮扫描最近 10 条 AI 消息，检测到元话语/重复开场白（同开头≥3次）/连续超短消息/问句结尾过多（≥4）时注入「本轮风格提醒」。**语气效果依赖真实模型，需要你实际聊 20 轮感受**——自动化已验证：提醒触发/不触发的判定逻辑（4 项单测）。
+
+## 回归测试结果（187 项全过）
+
+补充任务新增：解析兼容 12 项（含真实链路场景13：全名/大写/截断经 mock API 全流程入库）、错误分类 7 项（refused/quota/auth 不重试、真实智谱端点 auth 分类冒烟）、jsonMode 透传 2 项、friendlyError 映射 5 项、风格检测 4 项、Key 重启持久化 1 项、友好气泡+详情入口 e2e 2 项。期间修复 3 个自身引入的问题：截断修复正则边界、打包器不支持 export class（单文件版白屏）、离线错误码丢失。
+
+## 仍未解决 / 诚实说明
+
+- 语言风格的实际效果取决于模型能力（glm-4.6 通常不错，弱模型可能仍偶发）；建议实测后把高频坏例子发我加进红线
+- Blobs 路径待真机 Netlify 验证（见上）
+- 「连续聊 20 轮风格检查」「记一笔是否仍频繁」属于真实模型体验项，无法自动化断言
 
 ## 1. 新增功能清单
 

@@ -24,7 +24,7 @@ function buildContents(messages) {
   return merged;
 }
 
-async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, temperature, signal }) {
+async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, temperature, signal, jsonMode = false }) {
   const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, '');
   const url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 
@@ -34,6 +34,8 @@ async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, te
     generationConfig: {
       maxOutputTokens: Math.max(64, Math.min(32000, maxTokens || 1024)),
       temperature,
+      // 原生 Structured Outputs（Gemini responseMimeType）
+      ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
     },
   };
 
@@ -85,11 +87,19 @@ async function* stream({ apiKey, baseUrl, model, system, messages, maxTokens, te
         if (j.error) {
           throw new ChatError(j.error.message || '上游流式返回错误', { code: 'upstream_stream' });
         }
-        const parts = j.candidates?.[0]?.content?.parts;
+        const cand = j.candidates?.[0];
+        const parts = cand?.content?.parts;
         if (Array.isArray(parts)) {
           for (const p of parts) {
             if (typeof p.text === 'string' && p.text) yield { type: 'delta', text: p.text };
           }
+        }
+        // 拒绝：安全拦截 / 截断：达到 token 上限
+        const fr = cand?.finishReason;
+        if (fr === 'SAFETY' || fr === 'PROHIBITED' || fr === 'BLOCKLIST' || fr === 'RECITATION' || j.promptFeedback?.blockReason) {
+          yield { type: 'refusal', text: j.promptFeedback?.blockReason || fr };
+        } else if (fr === 'MAX_TOKENS') {
+          yield { type: 'truncated' };
         }
         if (j.usageMetadata) {
           inputTokens = j.usageMetadata.promptTokenCount || inputTokens;

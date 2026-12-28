@@ -224,7 +224,7 @@ export async function runRound(chatId, trigger) {
 
     if (isGroup) {
       emit('typing', { chatId, speaker: ctx.allowedSpeakers[0] });
-      const first = await streamChat({ system: ctx.system, messages: ctx.transcript, signal: ac.signal });
+      const first = await streamChat({ system: ctx.system, messages: ctx.transcript, signal: ac.signal, jsonMode: true });
       let msgs;
       try {
         msgs = parseGroupMessages(first.text, ctx.allowedSpeakers);
@@ -235,7 +235,7 @@ export async function runRound(chatId, trigger) {
           { role: 'assistant', content: first.text.slice(0, 2000) },
           { role: 'user', content: REPAIR_INSTRUCTION },
         ];
-        const second = await streamChat({ system: ctx.system, messages: repair, signal: ac.signal });
+        const second = await streamChat({ system: ctx.system, messages: repair, signal: ac.signal, jsonMode: true });
         try {
           msgs = parseGroupMessages(second.text, ctx.allowedSpeakers);
         } catch (e2) {
@@ -310,13 +310,44 @@ export async function runRound(chatId, trigger) {
     maybeSummarize(chatId).catch(() => {});
   } catch (e) {
     const aborted = ac.signal.aborted;
-    const text = aborted ? '本轮回复已取消。' : `⚠ 回复获取失败：${e.message}`;
-    const sysMsg = await addMessage({ chatId, speaker: 'system', content: text, ts: Date.now(), status: aborted ? 'info' : 'error' });
+    // 错误分类：气泡里只放友好文案，技术详情进 meta + 控制台（P3）
+    const code = aborted ? 'aborted' : (e.code || 'error');
+    const friendly = aborted ? '本轮回复已取消。' : friendlyError(code);
+    console.warn(`[chat:${chatId}] ${code}:`, e.message);
+    const sysMsg = await addMessage({
+      chatId, speaker: 'system', content: friendly,
+      ts: Date.now(), status: aborted ? 'info' : 'error',
+      meta: { errorCode: code, errorDetail: String(e.message || '').slice(0, 800) },
+    });
     emit('typing', { chatId, speaker: null });
     emit('stream-delta', { chatId, speaker: null, text: '' });
     emit('message-added', { chatId, message: sysMsg });
-    emit('round-end', { chatId, ok: false, error: e.message, aborted });
+    emit('round-end', { chatId, ok: false, error: e.message, code, aborted });
   } finally {
     pending.delete(chatId);
   }
+}
+
+// 错误码 → 用户可读文案（详细技术信息保留在消息 meta.errorDetail 与控制台）
+export function friendlyError(code) {
+  const map = {
+    network: '连接失败，请稍后重试。',
+    timeout: '连接超时，请稍后重试。',
+    aborted: '本轮回复已取消。',
+    auth: 'API 配置似乎有问题，请到「设置 → AI 服务商」检查 Key。',
+    no_api_key: '还没有配置 API Key，请到「设置 → AI 服务商」填写。',
+    quota: '当前 API 额度不足。',
+    rate_limited: '请求太频繁，稍等一下再发。',
+    refused: '当前请求无法生成。',
+    truncated: '回复生成遇到问题（输出被截断），可重试或在设置中调大生成长度。',
+    parse: '回复生成遇到问题，请重试。',
+    validation: '回复生成遇到问题，请重试。',
+    empty: '模型没有返回内容，请重试。',
+    upstream: '当前 AI 服务暂时不可用，请稍后重试。',
+    upstream_stream: '当前 AI 服务暂时不可用，请稍后重试。',
+    stream_broken: '连接中断，请重试。',
+    unauthorized: '访问令牌不正确，请到「设置 → AI 服务商」填写访问令牌。',
+    offline: '当前处于离线状态——联网后再发送。',
+  };
+  return map[code] || '回复获取失败，请重试。';
 }

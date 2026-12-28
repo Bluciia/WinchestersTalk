@@ -3,13 +3,15 @@
 import { getSettings } from '../settings/state.js';
 import { apiUrl, apiHeaders } from '../config.js';
 
-export async function streamChat({ system, messages, maxTokens, temperature, signal, onDelta, onRetry }) {
+export async function streamChat({ system, messages, maxTokens, temperature, signal, onDelta, onRetry, jsonMode = false }) {
   const prefs = getSettings().apiPrefs;
   const adv = getSettings().advanced;
 
   // 离线前置检查：明确报错，绝不伪造回复
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new Error('当前处于离线状态——联网后再发送');
+    const e = new Error('当前处于离线状态——联网后再发送');
+    e.code = 'offline';
+    throw e;
   }
 
   const controller = new AbortController();
@@ -32,6 +34,7 @@ export async function streamChat({ system, messages, maxTokens, temperature, sig
         messages,
         maxTokens: maxTokens ?? prefs.maxTokens,
         temperature: temperature ?? prefs.temperature,
+        jsonMode,
       }),
       signal: controller.signal,
     });

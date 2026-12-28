@@ -208,6 +208,23 @@ body {
 }
 .sys-error { background: rgba(220, 76, 70, 0.14); color: #9c2f28; }
 .btn-retry { margin: 0 auto; }
+.sys-error-detail {
+  display: none;
+  width: 100%;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  font-family: monospace;
+  color: #8a5a55;
+  background: rgba(0, 0, 0, 0.06);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.sys-error-detail.show { display: block; }
 
 /* 正在输入 */
 .typing-bubble { display: flex; gap: 4px; align-items: center; padding: 12px 14px; }

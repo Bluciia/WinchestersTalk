@@ -58,6 +58,21 @@ function renderMessageEl(m, chatId) {
         class: 'btn btn-small btn-retry',
         onclick: async () => { await retryRound(chatId); },
       }, ['重试']));
+      if (m.meta?.errorDetail) {
+        inner.append(h('button', {
+          class: 'btn btn-small btn-detail-toggle',
+          onclick: (ev) => {
+            const btn = ev.currentTarget;
+            const detail = btn.parentElement.querySelector('.sys-error-detail');
+            if (!detail) return;
+            const show = detail.classList.toggle('show');
+            btn.textContent = show ? '收起详情' : '查看错误详情';
+          },
+        }, ['查看错误详情']));
+        inner.append(h('pre', { class: 'sys-error-detail' }, [
+          `[${m.meta.errorCode || 'error'}] ${m.meta.errorDetail}`,
+        ]));
+      }
     }
     row.append(inner);
     return row;
