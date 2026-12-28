@@ -414,6 +414,97 @@ async function main() {
     } catch { /* 保持 */ }
     record('场景11: 自动聊天全链路+话题冷却记录', autoOk, autoDetail);
 
+    // ---- 场景 14（专项）：并发调度——快速连发、忙时跳过、顺序完整 ----
+    const rapid = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const db = await import('/src/storage/db.js');
+        const r1 = await c.sendUserMessage('group', '并发测试第一条消息：今天想聊聊周末安排');
+        // 第一轮还在进行中：立即发第二条（应被接受并排队，而不是被丢弃）
+        const r2 = await c.sendUserMessage('group', '并发测试第二条消息：顺便说说晚饭吃什么');
+        // 忙时主动聊天应被跳过
+        const autoBusy = c.requestAutoRound();
+        // 等两轮全部结束
+        let ends = 0;
+        await new Promise((resolve) => {
+          const unsub = c.onControllerEvent((ev) => {
+            if (ev.type === 'round-end' && ev.chatId === 'group') { ends += 1; if (ends >= 2) { unsub(); resolve(); } }
+          });
+          setTimeout(resolve, 30000);
+        });
+        const msgs = await db.getMessages('group');
+        const tail = msgs.filter(m => m.content.includes('并发测试'));
+        const aiAfter = msgs.filter(m => (m.speaker === 'sam') && m.ts > Date.now() - 60000).length;
+        // 顺序校验：整个会话 seqNum 严格递增
+        let mono = true;
+        for (let i = 1; i < msgs.length; i++) if ((msgs[i].seqNum || 0) <= (msgs[i-1].seqNum || 0)) mono = false;
+        return JSON.stringify({ r1: r1.ok, r2: r2.ok, autoBusy: autoBusy.ok === false, userMsgs: tail.length, aiAfter, mono });
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let rapOk = false;
+    let rapDetail = String(rapid);
+    try {
+      const j = JSON.parse(rapid);
+      rapOk = j.r1 && j.r2 && j.autoBusy === true && j.userMsgs === 2 && j.aiAfter >= 2 && j.mono;
+      rapDetail = `两条都被处理:${j.r2} 忙时auto跳过:${j.autoBusy} seqNum单调:${j.mono}`;
+    } catch { /* 保持 */ }
+    record('场景14: 快速连发排队执行+忙时跳过+顺序单调', rapOk, rapDetail);
+
+    // ---- 场景 15（专项）：过期请求让位 + 诊断日志 ----
+    await text(`(async () => {
+      const st = await import('/src/settings/state.js');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'two-slow', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      return 'ok';
+    })()`);
+    const stale = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const db = await import('/src/storage/db.js');
+        const beforeSecond = (await db.getMessages('group')).filter(m => m.content.includes('调度测试次条消息')).length;
+        c.requestAutoRound();
+        // 等首条揭示落库（内容含 调度测试首条消息）
+        const t0 = Date.now();
+        let firstSeen = false;
+        while (Date.now() - t0 < 20000) {
+          const msgs = await db.getMessages('group');
+          if (msgs.filter(m => m.content.includes('调度测试首条消息')).length > beforeSecond) { firstSeen = true; break; }
+          await new Promise(r => setTimeout(r, 50));
+        }
+        if (!firstSeen) {
+          const { getDiagnostics } = await import('/src/chat/controller.js');
+          const ds = getDiagnostics().slice(0, 3).map(d => d.kind + ':' + d.result);
+          const tail = (await db.getMessages('group')).slice(-2).map(m => m.speaker + ':' + m.content.slice(0, 10));
+          return 'FAIL-no-first diag=[' + ds.join(',') + '] tail=' + tail.join('|');
+        }
+        // 立刻插入用户消息 → auto 第二条应被放弃（让位），用户轮排队执行
+        await c.sendUserMessage('group', '过期让位测试：我刚插了一句话');
+        await new Promise((resolve) => {
+          const unsub = c.onControllerEvent((ev) => { if (ev.type === 'round-end' && ev.chatId === 'group') { unsub(); resolve(); } });
+          setTimeout(resolve, 30000);
+        });
+        await new Promise(r => setTimeout(r, 500));
+        const after = await db.getMessages('group');
+        const secondCount = after.filter(m => m.content.includes('调度测试次条消息')).length;
+        const userHandled = after.some(m => m.speaker === 'user' && m.content.includes('过期让位测试'));
+        const { getDiagnostics } = await import('/src/chat/controller.js');
+        const diags = getDiagnostics();
+        const hasSuperseded = diags.some(d => d.result === 'superseded');
+        const diagFields = diags.length > 0 && diags[0].conversationId && diags[0].turnId && Array.isArray(diags[0].memoryIds);
+        return JSON.stringify({ secondKept: secondCount > beforeSecond, userHandled, hasSuperseded, diagFields, diagCount: diags.length });
+      } catch (e) { return 'ERR:' + e.message; } finally {
+        const st = await import('/src/settings/state.js');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      }
+    })()`);
+    let staleOk = false;
+    let staleDetail = String(stale);
+    try {
+      const j = JSON.parse(stale);
+      staleOk = j.secondKept === false && j.userHandled === true && j.hasSuperseded === true && j.diagFields === true;
+      staleDetail = `次条被放弃:${!j.secondKept} 用户消息被处理:${j.userHandled} 诊断标记superseded:${j.hasSuperseded} 诊断字段完整:${j.diagFields}`;
+    } catch { /* 保持 */ }
+    record('场景15: 用户插话时旧轮让位+诊断日志完整', staleOk, staleDetail);
+
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);
     if (passed < results.length) process.exitCode = 1;

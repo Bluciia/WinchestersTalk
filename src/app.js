@@ -7,6 +7,7 @@ import { renderHome } from './components/home-view.js';
 import { renderChatView, destroy as destroyChatView } from './components/chat-view.js';
 import { renderSettingsHub, SETTINGS_VIEWS, applyCustomOverrides } from './components/settings-views.js';
 import { renderMemoryView } from './components/memory-view.js';
+import { renderDebugView } from './components/debug-view.js';
 import { setAvatarResolver, toast, h } from './components/ui.js';
 import { onRoute, startRouter, route } from './router.js';
 import { apiUrl, EXPECTED_SERVER_VERSION } from './config.js';
@@ -42,6 +43,8 @@ async function handleRoute() {
       else renderSettingsHub(appEl);
     } else if (page === 'memory') {
       renderMemoryView(appEl);
+    } else if (page === 'debug') {
+      renderDebugView(appEl);
     } else {
       setActiveChat(null);
       await renderHome(appEl);

@@ -3,7 +3,7 @@
 // 页面不可见即暂停；频率/安静时段/最近用户消息等闸门保证不会刷屏、不会无限循环。
 import { getSettings, updateChatMeta, getChatMeta } from '../settings/state.js';
 import { decideAutoChat } from './scheduler.js';
-import { runRound } from './controller.js';
+import { requestAutoRound } from './controller.js';
 
 const CHECK_INTERVAL_MS = 60 * 1000;
 let timer = null;
@@ -23,7 +23,7 @@ async function check() {
     if (!should) return;
     // 标记时间先落盘，避免并发重复触发
     await updateChatMeta('group', { lastAutoTs: Date.now() });
-    runRound('group', { kind: 'auto' }).catch(() => {});
+    requestAutoRound();
   } catch (e) {
     console.warn('[autochat]', e.message);
   }
@@ -37,9 +37,10 @@ export function startAutoChat() {
   });
 }
 
-// 立即来一轮主动聊天（设置页「现在聊一轮」按钮 / 测试用；受 pending 保护，不绕过并发锁）
+// 立即来一轮主动聊天（设置页「现在聊一轮」按钮 / 测试用；忙时跳过）
 export function triggerAutoNow() {
-  return runRound('group', { kind: 'auto' }).then(() => true).catch(() => false);
+  const r = requestAutoRound();
+  return Promise.resolve(Boolean(r.ok));
 }
 
 export function stopAutoChat() {

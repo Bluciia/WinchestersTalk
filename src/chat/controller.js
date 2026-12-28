@@ -1,5 +1,5 @@
 // 聊天控制器：发送 → 上下文构建 → API 调用 → 流式渲染 → 落库 → 记忆/摘要
-import { getMessages, addMessage, updateMessage, del } from '../storage/repository.js';
+import { getMessages, addMessage, updateMessage, del, newId } from '../storage/repository.js';
 import { getSettings, getChatMeta, updateChatMeta } from '../settings/state.js';
 import { buildRoundContext } from './prompt.js';
 import { parseGroupMessages, splitPrivateMessages } from './parse.js';
@@ -8,6 +8,7 @@ import { pickMemories } from '../memory/store.js';
 import { maybeExtract } from '../memory/extract.js';
 import { maybeSummarize } from '../memory/summary.js';
 import { recordAutoTopic } from './autochat-meta.js';
+import { memoryScopeOf } from '../memory/store.js';
 
 // ---------- 事件 ----------
 const listeners = new Set();
@@ -24,7 +25,6 @@ function emit(type, data) {
 const pending = new Map(); // chatId -> AbortController
 let activeChat = null;
 
-export function isPending(chatId) { return pending.has(chatId); }
 export function setActiveChat(chatId) { activeChat = chatId; }
 
 // 调试探针（测试用）
@@ -35,6 +35,58 @@ export function _debugInfo() {
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 const REPAIR_INSTRUCTION = '你上一次的输出不是合法的 JSON 数组，或发言者不在允许范围内。请重新输出：只输出一个 JSON 数组，形如 [{"speaker":"...","content":"..."}]，speaker 只能在允许值内，不要任何其他文字、解释或代码块。';
+
+// ---------- 请求调度：按会话（conversationId）串行化 ----------
+// 同一会话的生成请求排成一条链：前一轮完成（消息落库）后才启动下一轮，
+// 杜绝并发读取同一份旧快照；不同会话（群聊/Sam 私聊/Dean 私聊）互不阻塞。
+const roundChains = new Map(); // chatId -> Promise（已 catch，链不中断）
+const queuedTriggers = new Map(); // chatId -> 数组（排队的触发）
+const busyChats = new Set(); // 同步置位的忙标记（schedule 到 runRound 启动之间无竞态空窗）
+let queueDepthLimit = 3;
+
+export function isPending(chatId) {
+  return busyChats.has(chatId);
+}
+
+function scheduleRound(chatId, trigger, { queueIfBusy = false } = {}) {
+  busyChats.add(chatId);
+  if (pending.has(chatId)) {
+    const q = queuedTriggers.get(chatId) || [];
+    if (!queueIfBusy || q.length >= queueDepthLimit) {
+      if (!q.length && !pending.has(chatId)) busyChats.delete(chatId);
+      return Promise.resolve({ ok: false, error: '这个聊天正在回复中' });
+    }
+    // 排队：等当前轮完成后串行执行（读取的是落库后的最新历史）
+    return new Promise((resolve) => {
+      q.push({ trigger, resolve });
+      queuedTriggers.set(chatId, q);
+    });
+  }
+  const prev = roundChains.get(chatId) || Promise.resolve();
+  const next = prev.then(() => runRound(chatId, trigger));
+  roundChains.set(chatId, next.catch(() => {}));
+  return next;
+}
+
+function drainQueue(chatId) {
+  const q = queuedTriggers.get(chatId);
+  if (!q || !q.length) return;
+  const { trigger, resolve } = q.shift();
+  const prev = roundChains.get(chatId) || Promise.resolve();
+  const next = prev.then(() => runRound(chatId, trigger));
+  roundChains.set(chatId, next.catch(() => {}));
+  next.then(resolve, resolve);
+}
+
+// ---------- 诊断日志（#/debug 面板查看；不含 Key） ----------
+const diagLog = [];
+function pushDiag(entry) {
+  diagLog.unshift(entry);
+  if (diagLog.length > 60) diagLog.length = 60;
+  try { console.debug('[wf-diag]', entry); } catch { /* noop */ }
+}
+export function getDiagnostics() { return [...diagLog]; }
+export function clearDiagnostics() { diagLog.length = 0; }
 
 async function notifyArrival(chatId, msg) {
   if (msg.speaker === 'user' || msg.speaker === 'system') return;
@@ -49,7 +101,7 @@ async function notifyArrival(chatId, msg) {
 export async function sendUserMessage(chatId, text) {
   const content = String(text || '').trim();
   if (!content) return { ok: false, error: '消息为空' };
-  if (pending.has(chatId)) return { ok: false, error: '这个聊天还在等待回复，稍等一下或点取消' };
+  // 用户消息先持久化（权威历史先行）
   const msg = await addMessage({
     chatId,
     speaker: 'user',
@@ -59,7 +111,9 @@ export async function sendUserMessage(chatId, text) {
   });
   emit('message-added', { chatId, message: msg });
   updateChatMeta(chatId, { lastUserTs: msg.ts }).catch(() => {});
-  runRound(chatId, { kind: 'user', text: content, userMsgId: msg.id }).catch(() => {});
+  // 生成请求一律排队（用户消息不允许被丢弃）
+  scheduleRound(chatId, { kind: 'user', text: content, userMsgId: msg.id, userMsgTs: msg.ts }, { queueIfBusy: true })
+    .catch(() => {});
   return { ok: true, message: msg };
 }
 
@@ -150,19 +204,21 @@ export async function regenerateFromMessage(chatId, messageId) {
 }
 
 export function nudge(chatId) {
-  if (pending.has(chatId)) return { ok: false, error: '正在回复中…' };
-  runRound(chatId, { kind: 'nudge' }).catch(() => {});
+  if (isPending(chatId)) return { ok: false, error: '正在回复中…' };
+  scheduleRound(chatId, { kind: 'nudge' }, { queueIfBusy: false }).catch(() => {});
   return { ok: true };
 }
 
 export function cancelRound(chatId) {
+  // 取消当前轮 + 清空该会话的排队
+  queuedTriggers.set(chatId, []);
   const ac = pending.get(chatId);
   if (ac) ac.abort();
 }
 
 // 重试：清掉末尾的报错气泡，按最后的用户消息（或 nudge）重新请求
 export async function retryRound(chatId) {
-  if (pending.has(chatId)) return { ok: false, error: '正在回复中…' };
+  if (isPending(chatId)) return { ok: false, error: '正在回复中…' };
   const msgs = await getMessages(chatId);
   // 移除末尾的 error 系统消息（重试成功后不再显示）
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -178,10 +234,11 @@ export async function retryRound(chatId) {
   const lastUser = [...msgs].reverse().find((m) => m.speaker === 'user');
   const afterLastUser = lastUser ? msgs.filter((m) => m.ts > lastUser.ts) : [];
   // 最后一条用户消息之后只有系统消息（或什么都没有）→ 重发这轮；否则视为主动开场
+  // 重试是用户显式操作：忙时排队等待（上一轮收尾后立即执行），而不是拒绝
   if (lastUser && afterLastUser.every((m) => m.speaker === 'system')) {
-    runRound(chatId, { kind: 'user', text: lastUser.content, userMsgId: lastUser.id }).catch(() => {});
+    scheduleRound(chatId, { kind: 'user', text: lastUser.content, userMsgId: lastUser.id, userMsgTs: lastUser.ts }, { queueIfBusy: true }).catch(() => {});
   } else {
-    runRound(chatId, { kind: 'nudge' }).catch(() => {});
+    scheduleRound(chatId, { kind: 'nudge' }, { queueIfBusy: true }).catch(() => {});
   }
   return { ok: true };
 }
@@ -194,6 +251,22 @@ export async function runRound(chatId, trigger) {
   const isGroup = chatId === 'group';
   // 记忆可见范围：群聊只见共享记忆；私聊见共享 + 该角色私密
   const viewer = isGroup ? 'group' : chatId;
+  const turnId = trigger.turnId || newId('turn');
+  const startedAt = Date.now();
+  const diag = {
+    requestId: newId('req'),
+    conversationId: chatId,
+    turnId,
+    kind: trigger.kind,
+    startedAt,
+    speakers: [],
+    historyMessages: 0,
+    lastMessageId: null,
+    memoryIds: [],
+    memoryScopes: [],
+    summaryChars: 0,
+    result: '',
+  };
   try {
     const recent = await getMessages(chatId);
     const contextText = recent
@@ -206,7 +279,13 @@ export async function runRound(chatId, trigger) {
       settings.advanced.memoryTopK || 10,
       viewer,
     );
-    const ctx = await buildRoundContext({ chatId, trigger, memories, recentMessages: recent });
+    diag.historyMessages = recent.filter((m) => m.speaker !== 'system').length;
+    diag.lastMessageId = recent.length ? recent[recent.length - 1].id : null;
+    diag.memoryIds = memories.map((m) => m.id);
+    diag.memoryScopes = memories.map((m) => memoryScopeOf(m));
+    diag.summaryChars = (getChatMeta(chatId).summary || '').length;
+    const ctx = await buildRoundContext({ chatId, trigger, memories, recentMessages: recent, turnId });
+    diag.speakers = ctx.allowedSpeakers;
 
     // 调度决定这轮谁都不回（闲聊短句小概率）：本地跳过 API，给系统提示（不伪造回复）
     if (isGroup && Array.isArray(ctx.allowedSpeakers) && ctx.allowedSpeakers.length === 0) {
@@ -243,12 +322,24 @@ export async function runRound(chatId, trigger) {
         }
       }
       emit('typing', { chatId, speaker: null });
+      // 用户基准时间：本轮用户消息之后出现的用户新消息 = 过期请求，应让位
+      const userBaselineTs = trigger.userMsgTs || startedAt;
       for (const m of msgs) {
         const delay = Math.min(1600, Math.max(400, m.content.length * 15));
         emit('typing', { chatId, speaker: m.speaker });
         await sleep(delay);
         if (ac.signal.aborted) throw new Error('已取消');
-        const saved = await addMessage({ chatId, speaker: m.speaker, content: m.content, ts: Date.now(), status: 'ok' });
+        // 过期保护：生成期间用户又发了新消息 → 停止旧轮，把话语权还给用户新一轮
+        const latest = await getMessages(chatId);
+        const superseded = latest.some((x) => x.speaker === 'user' && x.ts > userBaselineTs && x.id !== trigger.userMsgId);
+        if (superseded) {
+          diag.result = 'superseded';
+          break;
+        }
+        const saved = await addMessage({
+          chatId, speaker: m.speaker, content: m.content, ts: Date.now(), status: 'ok',
+          meta: { turnId, requestId: diag.requestId },
+        });
         emit('typing', { chatId, speaker: null });
         emit('message-added', { chatId, message: saved });
         roundMsgs.push(saved);
@@ -265,7 +356,10 @@ export async function runRound(chatId, trigger) {
         while (persistedSegs < parts.length - 1) {
           const seg = (parts[persistedSegs] || '').trim();
           if (seg) {
-            const saved = await addMessage({ chatId, speaker, content: seg, ts: Date.now(), status: 'ok' });
+            const saved = await addMessage({
+              chatId, speaker, content: seg, ts: Date.now(), status: 'ok',
+              meta: { turnId, requestId: diag.requestId },
+            });
             emit('message-added', { chatId, message: saved });
             roundMsgs.push(saved);
             await notifyArrival(chatId, saved);
@@ -286,7 +380,10 @@ export async function runRound(chatId, trigger) {
       await handleFull(text);
       emit('typing', { chatId, speaker: null });
       if (openSeg.trim()) {
-        const saved = await addMessage({ chatId, speaker, content: openSeg.trim(), ts: Date.now(), status: 'ok' });
+        const saved = await addMessage({
+          chatId, speaker, content: openSeg.trim(), ts: Date.now(), status: 'ok',
+          meta: { turnId, requestId: diag.requestId },
+        });
         emit('message-added', { chatId, message: saved });
         roundMsgs.push(saved);
         await notifyArrival(chatId, saved);
@@ -308,6 +405,7 @@ export async function runRound(chatId, trigger) {
       .then((saved) => { if (saved && saved.length) emit('memories-added', { memories: saved, chatId }); })
       .catch(() => {});
     maybeSummarize(chatId).catch(() => {});
+    if (!diag.result) diag.result = `ok:${roundMsgs.length}`;
   } catch (e) {
     const aborted = ac.signal.aborted;
     // 错误分类：气泡里只放友好文案，技术详情进 meta + 控制台（P3）
@@ -317,14 +415,21 @@ export async function runRound(chatId, trigger) {
     const sysMsg = await addMessage({
       chatId, speaker: 'system', content: friendly,
       ts: Date.now(), status: aborted ? 'info' : 'error',
-      meta: { errorCode: code, errorDetail: String(e.message || '').slice(0, 800) },
+      meta: { errorCode: code, errorDetail: String(e.message || '').slice(0, 800), turnId, requestId: diag.requestId },
     });
     emit('typing', { chatId, speaker: null });
     emit('stream-delta', { chatId, speaker: null, text: '' });
     emit('message-added', { chatId, message: sysMsg });
     emit('round-end', { chatId, ok: false, error: e.message, code, aborted });
+    diag.result = `error:${code}`;
   } finally {
+    diag.finishedAt = Date.now();
+    diag.durationMs = diag.finishedAt - startedAt;
+    pushDiag(diag);
     pending.delete(chatId);
+    // 本轮结束（成功/失败/过期）→ 执行该会话的排队触发（串行，读到的是最新历史）
+    drainQueue(chatId);
+    if (!(queuedTriggers.get(chatId)?.length) && !pending.has(chatId)) busyChats.delete(chatId);
   }
 }
 
@@ -350,4 +455,12 @@ export function friendlyError(code) {
     offline: '当前处于离线状态——联网后再发送。',
   };
   return map[code] || '回复获取失败，请重试。';
+}
+
+// 主动聊天入口（autochat 心跳 / 设置页「现在聊一轮」按钮 / 测试用）：
+// 忙时直接跳过——绝不与用户轮或排队轮并发，杜绝旧快照竞态
+export function requestAutoRound() {
+  if (isPending('group')) return { ok: false, error: '正在回复中' };
+  scheduleRound('group', { kind: 'auto' }, { queueIfBusy: false }).catch(() => {});
+  return { ok: true };
 }

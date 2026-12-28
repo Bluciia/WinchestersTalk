@@ -92,6 +92,12 @@ const server = http.createServer((req, res) => {
     if (model === 'group-model') {
       return sendAny(res, isGemini, ['[{"speaker":"sam","content":"第一条"},{"speaker":"dean","content":"第二条"}]']);
     }
+    if (model === 'two-slow') {
+      // 两条长消息：客户端逐条揭示有 ~900ms 间隔，用于测试过期请求让位
+      const long1 = '调度测试首条消息' + '内容填充'.repeat(12);
+      const long2 = '调度测试次条消息' + '内容填充'.repeat(12);
+      return sendAny(res, isGemini, [`[{"speaker":"sam","content":"${long1}"},{"speaker":"dean","content":"${long2}"}]`]);
+    }
     if (model === 'fancy-speakers') {
       // 全名/大写/空消息混排：应保留两条有效消息且保持顺序
       return sendAny(res, isGemini, ['[{"speaker":"Sam Winchester","content":"全名回复","emotion":"gentle"},{"speaker":"DEAN","content":""},{"speaker":"sam","content":"小写回复"}]']);

@@ -127,7 +127,13 @@ export function newId(prefix = 'm') {
 }
 
 export async function addMessage(msg) {
-  const full = { ...msg, id: msg.id || newId('m') };
+  const full = {
+    ...msg,
+    id: msg.id || newId('m'),
+    // 第二阶段专项：会话与顺序字段（旧消息无这些字段，读取时兜底）
+    conversationId: msg.conversationId || msg.chatId,
+    seqNum: await nextSeq(msg.chatId),
+  };
   await put('messages', full);
   return full;
 }
@@ -137,16 +143,43 @@ export async function updateMessage(msg) {
   return msg;
 }
 
+// 每个聊天的单调递增序号（内存缓存，首次从现有数据初始化）
+const seqCounters = new Map();
+async function nextSeq(chatId) {
+  if (!seqCounters.has(chatId)) {
+    const all = await getAll('messages');
+    const max = all
+      .filter((m) => m.chatId === chatId)
+      .reduce((a, m) => Math.max(a, Number(m.seqNum) || 0), 0);
+    seqCounters.set(chatId, max);
+  }
+  const n = (seqCounters.get(chatId) || 0) + 1;
+  seqCounters.set(chatId, n);
+  return n;
+}
+
 export async function getMessages(chatId) {
   const all = await getAll('messages');
-  return all
-    .filter((m) => m.chatId === chatId)
-    .sort((a, b) => (a.ts - b.ts) || String(a.id).localeCompare(String(b.id)));
+  const rows = all.filter((m) => m.chatId === chatId);
+  // 排序：双方都有 seqNum 用 seqNum（真实写入顺序）；旧数据回退 ts+id。
+  // 读取时给旧消息补 seqNum（基于排序位置，不回写，保持兼容）。
+  const sorted = rows.sort((a, b) => {
+    const as = Number(a.seqNum) || 0;
+    const bs = Number(b.seqNum) || 0;
+    if (as && bs) return as - bs;
+    return (a.ts - b.ts) || String(a.id).localeCompare(String(b.id));
+  });
+  let max = sorted.reduce((a, m) => Math.max(a, Number(m.seqNum) || 0), 0);
+  for (const m of sorted) {
+    if (!m.seqNum) { max += 1; m.seqNum = max; }
+  }
+  return sorted;
 }
 
 export async function deleteMessagesOfChat(chatId) {
   const msgs = await getMessages(chatId);
   for (const m of msgs) await del('messages', m.id);
+  seqCounters.delete(chatId);
   return msgs.length;
 }
 

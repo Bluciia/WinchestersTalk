@@ -62,6 +62,17 @@ export async function runSelfTestMode(appEl) {
         assert(!msgs.some((m) => m.content === `${stamp}_${other}`), `${chat} 混入了 ${other} 的消息`);
       }
     }
+    // 第二阶段专项：会话字段与单调顺序
+    for (const chat of ['group', 'sam', 'dean']) {
+      const ms = await getMessages(chat);
+      for (let i = 1; i < ms.length; i++) {
+        assert((ms[i].seqNum || 0) >= (ms[i - 1].seqNum || 0), chat + ' seqNum 非单调');
+      }
+      for (const m of ms) assert(m.conversationId === m.chatId || m.conversationId === undefined, 'conversationId 不一致');
+    }
+    const turnMsg = await addMessage({ chatId: 'sam', speaker: 'sam', content: '自检turnId', ts: Date.now(), status: 'ok', meta: { turnId: 't_selftest' } });
+    assert(turnMsg.meta?.turnId === 't_selftest' && Number.isFinite(turnMsg.seqNum), 'turnId/seqNum 未落库');
+    await del('messages', turnMsg.id);
     for (const m of saved) await del('messages', m.id);
     return '增删与隔离 ✓';
   }));
