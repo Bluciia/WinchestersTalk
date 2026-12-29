@@ -197,7 +197,7 @@ async function main2() {
       await shot('03-chat-sam-classic');
 
       // ---- 4. 皮肤切换不影响数据 ----
-      for (const skin of ['retro', 'minimal', 'classic-ios']) {
+      for (const skin of ['retro', 'minimal', 'classic-ios', 'wechat']) {
         await navigate(`${APP}/?skin=${skin}&x=${Date.now()}#/chat/group`);
         await until(`document.body.classList.contains('skin-${skin}') && document.querySelectorAll('.msg-row:not(.system)').length >= 4 ? 'ok' : ''`, 10000);
         const n = await text(`document.querySelectorAll('.msg-row').length`);
@@ -303,7 +303,7 @@ async function main2() {
       const distItems = await text(`document.querySelectorAll('.chat-item').length`);
       record('单文件版: 首页三入口正常', Number(distItems) === 3, `数量=${distItems}`);
       const distSkin = await text(`document.body.className`);
-      record('单文件版: 皮肤样式生效', /skin-(classic-ios|retro|minimal)/.test(distSkin), distSkin);
+      record('单文件版: 皮肤样式生效', /skin-(classic-ios|retro|minimal|wechat)/.test(distSkin), distSkin);
       await shot('06-single-file-home');
       // 7b. file:// 直开（IndexedDB 不可用 → 应内存降级启动而非白屏）
       const { targetId: ft } = await cdp.send('Target.createTarget', { url: `file://${distPath}` });

@@ -137,6 +137,7 @@ const css = [
   'src/styles/skin-classic-ios.css',
   'src/styles/skin-retro.css',
   'src/styles/skin-minimal.css',
+  'src/styles/skin-wechat.css',
 ].map(read).join('\n');
 
 const canon = {

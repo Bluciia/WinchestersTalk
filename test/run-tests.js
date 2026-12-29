@@ -66,6 +66,7 @@ async function architectureTests() {
     const html = fs.readFileSync(dist, 'utf8');
     record('构建: 单文件版存在且内嵌人物数据', html.includes('__WF_CANON__') && html.includes('relationship'), `${(html.length / 1024).toFixed(0)}KB`);
     record('构建: 单文件版无外部 CSS/JS 引用', !/<link rel="stylesheet"/.test(html) && !/<script[^>]*src=/.test(html));
+  record('构建: 单文件版含微信皮肤', html.includes('skin-wechat') && html.includes('#95ec69'));
   } catch (e) {
     record('构建: 单文件版生成', false, e.message);
   }

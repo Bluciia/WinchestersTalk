@@ -167,6 +167,10 @@ body {
 .msg-row.mine { justify-content: flex-end; }
 
 .msg-row .avatar { flex: none; border-radius: 9px; object-fit: cover; margin-bottom: 14px; }
+/* 默认（iMessage 系）皮肤：只显示群聊中对方头像；用户头像与私聊头像隐藏 */
+.msg-row.mine .avatar { display: none; }
+.chat-screen[data-chat='sam'] .msg-row.other .avatar,
+.chat-screen[data-chat='dean'] .msg-row.other .avatar { display: none; }
 
 .msg-stack { display: flex; flex-direction: column; max-width: 78%; min-width: 0; }
 

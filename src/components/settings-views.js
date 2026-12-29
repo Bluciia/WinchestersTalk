@@ -73,7 +73,7 @@ export function renderSettingsHub(container) {
       right: '',
     })),
   ];
-  const skinNames = { 'classic-ios': 'Classic iOS', retro: 'Retro Messages', minimal: 'Minimal' };
+  const skinNames = { 'classic-ios': 'Classic iOS', retro: 'Retro Messages', minimal: 'Minimal', wechat: '微信' };
   items[3].right = skinNames[s.appearance.skin] || s.appearance.skin;
   items[4].right = s.apiPrefs.provider;
   items[5].right = s.proactive?.enabled ? '已开启' : '已关闭';
@@ -240,6 +240,7 @@ export function renderAppearanceSettings(container) {
     { id: 'classic-ios', name: 'Classic iOS', desc: '早期 iPhone 短信：蓝渐变导航栏 + 蓝色气泡 + 拟物按钮 + 仿真状态栏', bg: 'linear-gradient(180deg,#3a5a86,#8fa5c0)', bubble: 'linear-gradient(180deg,#8ec3f3,#3e7fcb)' },
     { id: 'retro', name: 'Retro Messages', desc: '复古短信：绿气泡 + 灰白气泡 + 传统圆角按钮', bg: 'linear-gradient(180deg,#4a7bb5,#3b66a0)', bubble: 'linear-gradient(180deg,#8be05a,#4cb924)' },
     { id: 'minimal', name: 'Minimal', desc: '现代 iMessage：白底大量留白 + 灰阶气泡 + 悬浮按钮', bg: '#ffffff', bubble: '#8e8e93' },
+    { id: 'wechat', name: '微信', desc: 'iPhone 微信经典：#EDEDED 背景 + 白/绿气泡 + 扁平导航', bg: '#ededed', bubble: '#95ec69' },
   ];
   const cards = h('div', { class: 'skin-cards' });
   for (const sk of skins) {

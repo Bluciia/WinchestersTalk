@@ -16,9 +16,9 @@ let cleanup = [];
 let view = null; // 当前聊天视图状态
 
 const HEADERS = {
-  group: { title: 'Winchester Family', sub: 'Sam · Dean · 你' },
-  sam: { title: 'Sam Winchester', sub: 'iMessage' },
-  dean: { title: 'Dean Winchester', sub: 'iMessage' },
+  group: { title: 'Winchester Family', sub: '' },
+  sam: { title: 'Sam Winchester', sub: '' },
+  dean: { title: 'Dean Winchester', sub: '' },
 };
 
 function nearBottom() {
@@ -102,8 +102,9 @@ function renderMessageEl(m, chatId) {
     `${fmtTime(m.ts)}${m.editedAt ? ' · 已编辑' : ''}`,
   ]));
   const row = h('div', { class: `msg-row ${mine ? 'mine' : 'other'} sp-${m.speaker}`, dataset: { id: m.id } });
-  if (!mine && isGroup) row.append(avatarEl(m.speaker, 34));
+  if (!mine) row.append(avatarEl(m.speaker, 34));
   row.append(stack);
+  if (mine) row.append(avatarEl('user', 34));
   return row;
 }
 
@@ -461,7 +462,7 @@ export async function renderChatView(container, chatId) {
   const settings = getSettings();
 
   const msgArea = h('main', { class: 'messages', id: 'msgArea' });
-  const input = h('textarea', { class: 'composer-input', rows: 1, placeholder: isGroup ? '发消息…' : 'iMessage', enterkeyhint: 'send' });
+  const input = h('textarea', { class: 'composer-input', rows: 1, placeholder: '发消息…', enterkeyhint: 'send' });
   const sendBtn = h('button', { class: 'send-btn', title: '发送' }, [icon('send', 20)]);
   const emojiBtn = h('button', { class: 'icon-btn emoji-btn', title: '表情' }, [icon('emoji', 22)]);
   const emojiPanel = buildEmojiPanel((emoji) => {

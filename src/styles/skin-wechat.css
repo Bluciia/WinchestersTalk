@@ -1,0 +1,181 @@
+/* ============ Skin 04 · 微信 WeChat（iPhone 经典版） ============ */
+body.skin-wechat {
+  --chat-bg: #ededed;
+  --page-bg: #d9d9d9;
+  --panel-bg: #f7f7f7;
+  --text-strong: #181818;
+  --text-soft: #888888;
+  --accent: #07c160;
+  --accent-soft: rgba(7, 193, 96, 0.12);
+  --border: #dcdcdc;
+  --bubble-in: #ffffff;
+  --bubble-in-fg: #181818;
+  --bubble-out: #95ec69;
+  --bubble-out-fg: #181818;
+  --bubble-radius: 8px;
+  --input-bg: #ffffff;
+  --composer-bg: #f7f7f7;
+  --send-bg: #07c160;
+  --send-fg: #ffffff;
+  --sender-sam: #576b95;
+  --sender-dean: #576b95;
+  --sender-user: #888888;
+  --quote-accent: #576b95;
+  --quote-text: #888888;
+  --hl-glow: rgba(87, 107, 149, 0.35);
+  --badge-bg: #fa5151;
+}
+
+/* ---------- 顶部导航：浅灰扁平，无阴影 ---------- */
+body.skin-wechat .chat-header,
+body.skin-wechat .home-header {
+  background: #f7f7f7;
+  border-bottom: 1px solid #dcdcdc;
+  box-shadow: none;
+  color: #181818;
+  min-height: 48px;
+}
+body.skin-wechat .hdr-title { color: #181818; text-shadow: none; font-size: 17px; }
+body.skin-wechat .hdr-sub { display: none; }
+body.skin-wechat .hdr-avatar { border-radius: 6px; }
+body.skin-wechat .hdr-btn {
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: #181818;
+  font-size: 14px;
+  padding: 8px;
+}
+body.skin-wechat .hdr-btn:active { background: rgba(0, 0, 0, 0.06); }
+body.skin-wechat .faux-statusbar { display: none; }
+body.skin-wechat .home-title { color: #181818; }
+body.skin-wechat .home-actions .icon-btn { color: #181818; }
+
+/* ---------- 消息区 ---------- */
+body.skin-wechat .messages {
+  background: var(--chat-bg-override, var(--chat-bg));
+  padding: 10px 14px 16px;
+  gap: 10px;
+}
+body.skin-wechat .msg-row { gap: 8px; align-items: flex-start; }
+body.skin-wechat .msg-stack { max-width: 74%; }
+
+/* 头像：双方都显示（对方左、自己右），方形圆角 6px，40px */
+body.skin-wechat .msg-row .avatar {
+  display: block !important;
+  width: 40px !important;
+  height: 40px !important;
+  border-radius: 6px !important;
+  margin: 0 !important;
+}
+body.skin-wechat .msg-row.mine { flex-direction: row-reverse; }
+
+/* 气泡：白/绿，8px 圆角，扁平无描边无阴影 */
+body.skin-wechat .msg-row.other .bubble {
+  background: var(--bubble-in);
+  color: var(--bubble-in-fg);
+  border: none;
+  box-shadow: none;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+body.skin-wechat .msg-row.mine .bubble {
+  background: var(--bubble-out);
+  color: var(--bubble-out-fg);
+  border: none;
+  box-shadow: none;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+/* 微信式小尾巴（可选细节）：气泡靠头像一侧内凹 */
+body.skin-wechat .msg-row.other .bubble { border-top-left-radius: 4px; }
+body.skin-wechat .msg-row.mine .bubble { border-top-right-radius: 4px; }
+
+/* 时间戳：隐藏逐条时间，靠日期分隔承担时间信息 */
+body.skin-wechat .msg-meta { display: none; }
+body.skin-wechat .day-sep {
+  background: none;
+  color: #888888;
+  font-size: 12px;
+  margin: 6px auto 2px;
+  align-self: center;
+}
+/* 群聊发送者名称：微信式链接灰蓝小字 */
+body.skin-wechat .msg-sender { font-size: 12px; color: #576b95; margin: 0 2px 3px; }
+
+/* 引用卡片：细竖线 + 发信人，微信灰蓝强调 */
+body.skin-wechat .quote-card {
+  border-left: 2px solid var(--quote-accent);
+  padding: 2px 0 2px 8px;
+  margin: 0 0 5px 2px;
+  background: rgba(0, 0, 0, 0.03);
+  border-radius: 4px;
+}
+body.skin-wechat .quote-card-inner { font-size: 13px; line-height: 1.45; display: block;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.skin-wechat .quote-name { color: #576b95; font-weight: 600; }
+body.skin-wechat .quote-text { color: #888888; }
+
+/* 正在输入：三点气泡白色 */
+body.skin-wechat .typing-bubble { background: #ffffff; border: none; box-shadow: none; }
+
+/* ---------- 底部输入区：微信式（左表情入口 | 白色输入框 | 右绿色发送） ---------- */
+body.skin-wechat .composer {
+  background: #f7f7f7;
+  border-top: 1px solid #dcdcdc;
+  box-shadow: none;
+}
+body.skin-wechat .composer-row { padding: 7px 10px; gap: 9px; align-items: center; }
+body.skin-wechat .composer-input {
+  background: #ffffff;
+  border: 1px solid #dcdcdc;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 16px;
+  min-height: 38px;
+}
+body.skin-wechat .send-btn {
+  border-radius: 6px;
+  background: var(--send-bg);
+  color: #fff;
+  box-shadow: none;
+  min-width: 52px;
+  height: 36px;
+  font-size: 14px;
+  font-weight: 600;
+}
+body.skin-wechat .send-btn.busy { background: #c8c8c8; }
+body.skin-wechat .emoji-btn { color: #181818; }
+
+/* @ 菜单与引用预览条 */
+body.skin-wechat .mention-menu { border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.12); }
+body.skin-wechat .quote-bar {
+  border-left: 2px solid #576b95;
+  background: rgba(0, 0, 0, 0.03);
+  border-radius: 4px;
+  margin: 6px 10px 0;
+}
+body.skin-wechat .quote-bar-title { color: #576b95; }
+
+/* ---------- 首页列表 ---------- */
+body.skin-wechat .chat-list { background: #ffffff; }
+body.skin-wechat .chat-item { border-bottom: 1px solid #ececec; }
+body.skin-wechat .chat-item:active { background: #ececec; }
+body.skin-wechat .chat-item .avatar { border-radius: 6px; }
+body.skin-wechat .ci-name { color: #181818; }
+body.skin-wechat .ci-preview { color: #888888; }
+
+/* ---------- 设置 / 记忆 / 弹窗 ---------- */
+body.skin-wechat .settings-body,
+body.skin-wechat .memory-screen { background: #efefef; }
+body.skin-wechat .settings-screen .chat-header,
+body.skin-wechat .memory-screen .chat-header { background: #f7f7f7; border-bottom: 1px solid #dcdcdc; }
+body.skin-wechat .settings-item { border-bottom: 1px solid #eaeaea; }
+body.skin-wechat .action-sheet { border-radius: 14px 14px 0 0; background: #f7f7f7; }
+body.skin-wechat .sheet-item { background: #ffffff; border-radius: 0; margin: 1px 6px; }
+body.skin-wechat .sheet-cancel { background: #ffffff; }
+body.skin-wechat .modal-box { background: #f7f7f7; }
