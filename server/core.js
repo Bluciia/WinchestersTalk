@@ -13,7 +13,19 @@ import { getProvider, providerApiKey, providerStatus } from './providers/index.j
 // 网页保存的 Key：本地→文件；Netlify→Blobs（跨实例持久）/tmp 兜底
 initKeys(process.env.KEYS_FILE || (process.env.NETLIFY ? '/tmp/wf-keys-fallback.json' : new URL('./config.local.json', import.meta.url).pathname));
 
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map((s) => s.trim()).filter(Boolean);
+// 规范化：容忍常见的配置格式错误（尾斜杠、误带路径），仍按 origin 精确匹配，不放宽安全
+function normalizeOrigin(v) {
+  try {
+    const u = new URL(String(v).trim());
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return String(v || '').trim().replace(/\/+$/, '');
+  }
+}
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*')
+  .split(',')
+  .map((s) => normalizeOrigin(s))
+  .filter(Boolean);
 
 // ---------- 工具 ----------
 function corsHeaders(request) {
@@ -264,7 +276,14 @@ export async function handleApiRequest(request) {
     const got = request.headers.get('x-access-token')
       || (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
     if (got !== required) {
-      return jsonResponse(request, { error: '访问令牌缺失或不正确：在应用「设置 → AI 服务商 → 访问令牌」填写', code: 'unauthorized' }, 401);
+      // 附带安全诊断布尔（仅存在性/匹配，无令牌内容），便于前端定位问题
+      const diag = {
+        envTokenPresent: required.length > 0,
+        headerPresent: Boolean(request.headers.get('x-access-token') || request.headers.get('authorization')),
+        headerNonEmpty: got.length > 0,
+        match: false,
+      };
+      return jsonResponse(request, { error: '访问令牌缺失或不正确：在应用「设置 → AI 服务商 → 访问令牌」填写', code: 'unauthorized', diag }, 401);
     }
   }
 
@@ -284,7 +303,23 @@ export async function handleApiRequest(request) {
   const route = `${request.method} ${sub}`;
   try {
     if (route === 'GET health') {
-      return jsonResponse(request, { ok: true, ts: Date.now(), version: SERVER_VERSION });
+      const base = { ok: true, ts: Date.now(), version: SERVER_VERSION };
+      if (url.searchParams.get('diag') === '1') {
+        const envTok = (process.env.ACCESS_TOKEN || '').trim();
+        const reqTok = request.headers.get('x-access-token')
+          || (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        // 只输出存在性/长度布尔与匹配结果，不输出任何可还原令牌的信息
+        base.diag = {
+          envTokenPresent: envTok.length > 0,
+          envTokenNonEmpty: envTok.length > 0,
+          headerPresent: Boolean(request.headers.get('x-access-token') || request.headers.get('authorization')),
+          headerNonEmpty: reqTok.length > 0,
+          match: envTok.length > 0 && reqTok.length > 0 && envTok === reqTok,
+          corsAllowAll: ALLOWED_ORIGINS.includes('*'),
+          corsEntries: ALLOWED_ORIGINS.length, // 白名单条目数（不含值本身）
+        };
+      }
+      return jsonResponse(request, base);
     }
     if (route === 'GET config') {
       return jsonResponse(request, { ok: true, providers: providerStatus() });

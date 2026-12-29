@@ -325,7 +325,16 @@ export async function renderApiSettings(container) {
       const j = await r.json().catch(() => ({}));
       if (r.status === 401 || j.code === 'unauthorized') {
         backendStatus.className = 'backend-status bad';
-        backendStatus.textContent = '✗ 后端要求访问令牌——这个部署开启了接口保护，请在下方「访问令牌」填写和后端 ACCESS_TOKEN 一致的值';
+        let msg = '✗ 后端要求访问令牌——请在下方「访问令牌」填写和后端 ACCESS_TOKEN 一致的值';
+        // 401 响应自带安全诊断布尔（区分 令牌未填 / 后端未设 / 不匹配），不含令牌内容
+        const d = j.diag;
+        if (d) {
+          if (!d.envTokenPresent) msg = '✗ 后端没有配置 ACCESS_TOKEN 环境变量（到 Netlify 环境变量里添加后重新部署）';
+          else if (!d.headerPresent) msg = '✗ 请求没有携带令牌——「访问令牌」输入框是空的，填写后会自动重试';
+          else if (!d.match) msg = '✗ 令牌不匹配：浏览器已携带令牌，但与后端 ACCESS_TOKEN 不一致（注意复制时不要带引号/空格；改过 Netlify 环境变量要重新 Deploy）';
+          else msg = '✓ 令牌匹配但请求仍被拒——请把这条信息反馈给开发者';
+        }
+        backendStatus.textContent = msg;
         return false;
       }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);

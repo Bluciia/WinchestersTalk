@@ -616,6 +616,39 @@ async function authAndRateLimitTests() {
     const bearer = await fetch(`${AB}/api/health`, { headers: { Authorization: 'Bearer my-secret-token' } });
     record('鉴权: Bearer 形式也支持', bearer.status === 200);
 
+    // 诊断端点：只输出布尔，不泄露令牌；带正确令牌 match=true
+    const diag = await fetch(`${AB}/api/health?diag=1`, { headers: { 'X-Access-Token': 'my-secret-token' } }).then((r) => r.json());
+    record('诊断: 布尔输出且正确令牌 match=true', diag.diag && diag.diag.envTokenPresent === true
+      && diag.diag.headerPresent === true && diag.diag.match === true
+      && !JSON.stringify(diag).includes('my-secret-token'));
+    const diagBadRes = await fetch(`${AB}/api/health?diag=1`, { headers: { 'X-Access-Token': 'wrong-token' } });
+    const diagBad = await diagBadRes.json();
+    record('诊断: 错误令牌 401 且附布尔 match=false', diagBadRes.status === 401 && diagBad.diag && diagBad.diag.match === false
+      && diagBad.diag.headerPresent === true && !JSON.stringify(diagBad).includes('my-secret-token'));
+    const diagNone = await fetch(`${AB}/api/health?diag=1`).then((r) => r.json());
+    record('诊断: 无令牌 headerPresent=false', diagNone.diag && diagNone.diag.headerPresent === false);
+    // origin 规范化：尾斜杠/带路径的配置也能精确匹配 origin
+    const NORM_PORT = 4315;
+    const normApp = spawn('node', ['server/server.js'], {
+      env: { ...process.env, OPENAI_API_KEY: 'k', ALLOWED_ORIGINS: 'https://bluciia.github.io/WinchestersTalk/, https://winchesterstalk.netlify.app',
+             PORT: String(NORM_PORT), HOST: '127.0.0.1', KEYS_FILE: '/tmp/wf-keys-norm.json' },
+      stdio: 'ignore',
+    });
+    try {
+      for (let i = 0; i < 40; i++) { try { if ((await fetch(`http://127.0.0.1:${NORM_PORT}/api/health`)).status) break; } catch { /* 等待 */ } await sleep(250); }
+      const pre2 = await fetch(`http://127.0.0.1:${NORM_PORT}/api/config`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://bluciia.github.io', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'x-access-token' },
+      });
+      record('CORS: 带路径/尾斜杠的白名单值规范化后精确放行', (pre2.headers.get('access-control-allow-origin') || '') === 'https://bluciia.github.io',
+        pre2.headers.get('access-control-allow-origin') || '无');
+      const pre3 = await fetch(`http://127.0.0.1:${NORM_PORT}/api/config`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil.example.com', 'Access-Control-Request-Method': 'GET' },
+      });
+      record('CORS: 未列名 origin 仍不放行', !(pre3.headers.get('access-control-allow-origin')));
+    } finally { normApp.kill(); }
+
     // 限流：misc 上限 10/分钟（此实例特意调低）——先消耗配额再观察 429
     let got429 = 0;
     for (let i = 0; i < 18; i++) {
