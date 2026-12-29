@@ -1,9 +1,9 @@
 // IndexedDB 封装：三个对象仓库 kv / messages / memories
 // 打开失败时降级为内存模式（页面刷新丢数据，但不崩溃），并通过 db.available 暴露状态。
 const DB_NAME = 'winchester-family';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
-const STORES = ['kv', 'messages', 'memories'];
+const STORES = ['kv', 'messages', 'memories', 'blacklist'];
 
 let db = null;
 let degraded = false;
@@ -45,6 +45,10 @@ export async function initDB() {
       if (!database.objectStoreNames.contains('memories')) {
         const s = database.createObjectStore('memories', { keyPath: 'id' });
         s.createIndex('byCreated', 'createdAt');
+      }
+      if (!database.objectStoreNames.contains('blacklist')) {
+        // 表达黑名单（第二阶段）：独立于消息/记忆的规则仓库
+        database.createObjectStore('blacklist', { keyPath: 'id' });
       }
     };
     req.onsuccess = () => {
@@ -214,6 +218,7 @@ export async function exportAll() {
     kv: Object.fromEntries(await exportKvPairs()),
     messages: await getAll('messages'),
     memories: await getAll('memories'),
+    blacklist: await getAll('blacklist'),
   };
 }
 
@@ -223,6 +228,7 @@ export async function importAll(data) {
   await clearStore('kv');
   await clearStore('messages');
   await clearStore('memories');
+  await clearStore('blacklist');
   const kv = data.kv || {};
   for (const [k, v] of Object.entries(kv)) await put('kv', v, k);
   for (const m of data.messages) {
@@ -230,6 +236,9 @@ export async function importAll(data) {
   }
   for (const m of data.memories) {
     if (m && m.id) await put('memories', m);
+  }
+  for (const b of data.blacklist || []) {
+    if (b && b.id) await put('blacklist', b);
   }
 }
 

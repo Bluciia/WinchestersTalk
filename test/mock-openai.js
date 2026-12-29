@@ -98,6 +98,13 @@ const server = http.createServer((req, res) => {
       const long2 = '调度测试次条消息' + '内容填充'.repeat(12);
       return sendAny(res, isGemini, [`[{"speaker":"sam","content":"${long1}"},{"speaker":"dean","content":"${long2}"}]`]);
     }
+    if (model === 'bl-violate') {
+      // 默认返回含违禁表达的 JSON；看到 BLACKLIST-RETRY 标记后返回干净内容
+      if (String(sys).includes('BLACKLIST-RETRY')) {
+        return sendAny(res, isGemini, ['[{"speaker":"dean","content":"换过的干净说法"}]']);
+      }
+      return sendAny(res, isGemini, ['[{"speaker":"dean","content":"这账我得跟你算算，上次那顿饭你赖掉了"}]']);
+    }
     if (model === 'dup-model') {
       // 同轮完全重复的条目（模型抖动）：客户端应幂等只落一条
       return sendAny(res, isGemini, ['[{"speaker":"dean","content":"完全相同的重复消息"},{"speaker":"dean","content":"完全相同的重复消息"},{"speaker":"dean","content":"完全相同的重复消息"}]']);

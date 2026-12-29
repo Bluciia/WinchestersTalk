@@ -209,7 +209,7 @@ async function main2() {
     // ---- 5. 设置页 ----
     await navigate(`${APP}/#/settings`);
     const settingsItems = await text(`document.querySelectorAll('.settings-item').length`);
-    record('设置页八个入口（含主动聊天）', Number(settingsItems) === 8, `数量=${settingsItems}`);
+    record('设置页九个入口（含表达黑名单）', Number(settingsItems) === 9, `数量=${settingsItems}`);
     await navigate(`${APP}/#/settings/api`);
     const backendOk = await until(`document.querySelector('.backend-status')?.classList.contains('ok') ? 'ok' : ''`, 12000);
     record('API 设置显示后端连接状态（绿色）', backendOk === 'ok');

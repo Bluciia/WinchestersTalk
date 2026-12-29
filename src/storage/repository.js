@@ -56,3 +56,4 @@ export function deleteMessagesOfChat(...a) { return impl.deleteMessagesOfChat(..
 export function exportAll(...a) { return impl.exportAll(...a); }
 export function importAll(...a) { return impl.importAll(...a); }
 export function wipeAll(...a) { return impl.wipeAll(...a); }
+// blacklist 仓库的契约与 messages/memories 相同（getAll/put/del）

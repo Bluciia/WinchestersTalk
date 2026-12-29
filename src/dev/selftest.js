@@ -132,6 +132,20 @@ export async function runSelfTestMode(appEl) {
     return 'ok';
   }));
 
+  results.push(await test('表达黑名单 CRUD 与持久化', async () => {
+    const store = await import('../blacklist/store.js');
+    const r = await store.addRule({ content: '自检黑名单规则' + Date.now(), type: 'exact', scope: 'sam' });
+    const listed = await store.listRules({});
+    assert(listed.some((x) => x.id === r.id), '列表中找不到新规则');
+    await store.updateRule(r.id, { enabled: false });
+    const active = await store.getActiveRules();
+    assert(!active.some((x) => x.id === r.id), '停用后仍在启用列表');
+    await store.deleteRule(r.id);
+    const after = await store.listRules({});
+    assert(!after.some((x) => x.id === r.id), '删除失败');
+    return 'ok';
+  }));
+
   results.push(await test('默认头像生成', async () => {
     for (const k of ['sam', 'dean', 'user', 'group']) {
       const uri = defaultAvatarDataURI(k);

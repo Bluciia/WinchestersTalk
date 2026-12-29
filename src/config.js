@@ -6,7 +6,7 @@ const LS_KEY = 'wf_api_base';
 
 // 前端期望的后端版本（与 server/lib/version.js 保持一致，有集成测试校验）。
 // 不一致 = 后端是旧进程，提示重启。
-export const EXPECTED_SERVER_VERSION = '2026-12-29.2';
+export const EXPECTED_SERVER_VERSION = '2026-12-29.3';
 
 function normalize(v) {
   return String(v || '').trim().replace(/\/+$/, '');

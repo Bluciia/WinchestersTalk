@@ -149,6 +149,45 @@ async function unitTests() {
   const norm6 = normalizeAiMessages([{ speaker: 'dean', content: '带引用', quoteMessageId: 'm1' }]);
   record('norm: quoteMessageId 保留', norm6[0].quoteMessageId === 'm1');
 
+  // 表达黑名单（纯函数）
+  const blc = await import('../src/blacklist/check.js');
+  record('bl: 归一化去标点空白', blc.normalizeForMatch('这账，我得跟你算算！') === blc.normalizeForMatch('这账我得跟你算算'));
+  record('bl: exact 命中与变体命中',
+    blc.isExactViolation('哈哈这账我得跟你算算', { type: 'exact', content: '这账我得跟你算算' }) === true
+    && blc.isExactViolation('这账，我得跟你算算！', { type: 'exact', content: '这账我得跟你算算' }) === true);
+  record('bl: 未命中', blc.isExactViolation('今晚吃什么', { type: 'exact', content: '这账我得跟你算算' }) === false);
+  record('bl: 过短规则不参与本地匹配（防误杀）', blc.isExactViolation('好的行', { type: 'exact', content: '行' }) === false);
+  record('bl: habit 规则不做本地匹配', blc.isExactViolation('禁止单字行', { type: 'habit', content: '行' }) === false);
+  record('bl: scope 过滤',
+    blc.ruleAppliesTo({ scope: 'global' }, 'sam') === true
+    && blc.ruleAppliesTo({ scope: 'sam' }, 'dean') === false
+    && blc.ruleAppliesTo({ scope: 'dean' }, 'dean') === true);
+  const v1 = blc.findViolations(
+    [{ speaker: 'dean', content: '这账我得跟你算算' }, { speaker: 'sam', content: '正常回复' }],
+    [{ id: 'r1', type: 'exact', content: '这账我得跟你算算', scope: 'global', enabled: true }],
+  );
+  record('bl: 命中定位到具体消息', v1.length === 1 && v1[0].msgIndex === 0 && v1[0].ruleId === 'r1');
+  const v2 = blc.findViolations(
+    [{ speaker: 'sam', content: '这账我得跟你算算' }],
+    [{ id: 'r1', type: 'exact', content: '这账我得跟你算算', scope: 'dean', enabled: true }],
+  );
+  record('bl: 角色专属规则不误伤他人', v2.length === 0);
+  const v3 = blc.findViolations(
+    [{ speaker: 'dean', content: '你说你不喜欢这账我得跟你算算这句话' }],
+    [{ id: 'r1', type: 'exact', content: '这账我得跟你算算', scope: 'global', enabled: true }],
+    [{ content: '这账我得跟你算算' }],
+  );
+  record('bl: 引用原文豁免（讨论被拉黑的话本身）', v3.length === 0);
+  const sec = blc.blacklistPromptSection([
+    { type: 'exact', content: '这账我得跟你算算', enabled: true, scope: 'global' },
+    { type: 'habit', content: '减少单字「行」独立回复', enabled: true, scope: 'global' },
+    { type: 'exact', content: '仅Dean', enabled: true, scope: 'dean' },
+  ], 'sam');
+  record('bl: 提示词段落含规则且按角色过滤', sec.includes('这账我得跟你算算') && sec.includes('减少单字') && !sec.includes('仅Dean'));
+  record('bl: 无适用规则时为空', blc.blacklistPromptSection([], 'sam') === '');
+  const ri = blc.blacklistRetryInstruction([{ ruleContent: '这账我得跟你算算' }]);
+  record('bl: 重试指令含标记与规则', ri.includes('BLACKLIST-RETRY') && ri.includes('这账我得跟你算算'));
+
   // 风格检测（P2）
   const { detectStyleNudge } = await import('../src/chat/prompt.js');
   record('style: 元话语触发提醒', detectStyleNudge([

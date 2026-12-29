@@ -16,6 +16,7 @@ const SUBTITLES = {
   appearance: '外观与皮肤',
   api: 'AI 服务商',
   proactive: '主动聊天',
+  blacklist: '表达黑名单',
   data: '数据管理',
   advanced: '高级设置',
 };

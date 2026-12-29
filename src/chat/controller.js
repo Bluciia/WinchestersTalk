@@ -9,6 +9,8 @@ import { maybeExtract } from '../memory/extract.js';
 import { maybeSummarize } from '../memory/summary.js';
 import { recordAutoTopic } from './autochat-meta.js';
 import { memoryScopeOf } from '../memory/store.js';
+import { findViolations, blacklistRetryInstruction } from '../blacklist/check.js';
+import { getActiveRules } from '../blacklist/store.js';
 
 // ---------- 事件 ----------
 const listeners = new Set();
@@ -346,6 +348,31 @@ export async function runRound(chatId, trigger) {
       }
       // 形态规范化：换行拆条 / 过长按句拆 / 同轮连续重复幂等去重
       msgs = normalizeAiMessages(msgs);
+      // 表达黑名单生成后检查：exact 规则本地匹配（引用原文豁免）；违规→一次重试；仍违规→软放行
+      const blRules = await getActiveRules();
+      if (blRules.length) {
+        const quoteContents = (trigger.quote?.content ? [{ content: trigger.quote.content }] : []);
+        let violations = findViolations(msgs, blRules, quoteContents);
+        diag.blacklistRules = blRules.length;
+        if (violations.length) {
+          diag.blacklistViolations = violations.length;
+          emit('typing', { chatId, speaker: ctx.allowedSpeakers[0] });
+          const blRetry = await streamChat({
+            system: `${ctx.system}\n\n${blacklistRetryInstruction(violations)}`,
+            messages: ctx.transcript, signal: ac.signal, jsonMode: true,
+          });
+          try {
+            const retried = parseGroupMessages(blRetry.text, ctx.allowedSpeakers, quotableIds);
+            const normRetried = normalizeAiMessages(retried);
+            const remain = findViolations(normRetried, blRules, quoteContents);
+            if (!remain.length) {
+              msgs = normRetried;
+              diag.blacklistRetried = true;
+            }
+            // 仍有违规：软放行（提示词层已尽力；不向气泡泄漏检查过程）
+          } catch { /* 重试解析失败：沿用原结果 */ }
+        }
+      }
       emit('typing', { chatId, speaker: null });
       // 让位基准：只对【本轮生成期间】新到的用户消息让位（startedAt 在排队等待之后，
       // 因此排队在前面的用户消息不会误杀本轮——它们会正常先后各自生成）
@@ -416,6 +443,25 @@ export async function runRound(chatId, trigger) {
       await handleFull(text);
       emit('typing', { chatId, speaker: null });
       openSeg = normalizeAiMessages([{ speaker, content: openSeg }]).map((m) => m.content)[0] || '';
+      // 私聊黑名单检查：末段违规 → 一次重试（仅当末段违规且前面没有已落库分段）
+      const blRulesPriv = await getActiveRules();
+      if (blRulesPriv.length && openSeg.trim() && persistedSegs === 0) {
+        const quoteContents = trigger.quote?.content ? [{ content: trigger.quote.content }] : [];
+        const v = findViolations([{ speaker, content: openSeg }], blRulesPriv, quoteContents);
+        if (v.length) {
+          diag.blacklistViolations = v.length;
+          emit('typing', { chatId, speaker });
+          const blRetry = await streamChat({
+            system: `${ctx.system}\n\n${blacklistRetryInstruction(v)}`,
+            messages: ctx.transcript, signal: ac.signal,
+          });
+          const cleaned = normalizeAiMessages([{ speaker, content: splitPrivateMessages(blRetry.text).join('|||') }]).map((m) => m.content)[0] || '';
+          if (cleaned && !findViolations([{ speaker, content: cleaned }], blRulesPriv, quoteContents).length) {
+            openSeg = cleaned;
+            diag.blacklistRetried = true;
+          }
+        }
+      }
       if (openSeg.trim()) {
         const saved = await addMessage({
           chatId, speaker, content: openSeg.trim(), ts: Date.now(), status: 'ok',

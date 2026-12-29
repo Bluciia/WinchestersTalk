@@ -3,6 +3,7 @@ import { getSettings, effectiveAddresses, getChatMeta } from '../settings/state.
 import { sourceLabel, scopeLabel, memoryScopeOf, visibleTo } from '../memory/store.js';
 import { decideGroupReply } from './scheduler.js';
 import { recentAutoTopics } from './autochat-meta.js';
+import { blacklistPromptSection } from '../blacklist/check.js';
 import { getCanon } from './canon.js';
 
 function bullets(arr, indent = '') {
@@ -87,7 +88,7 @@ function memorySection(memories, viewer) {
 }
 
 export function buildSystemPrompt(opts) {
-  const { mode, canon, memories, summary, trigger = {}, allowedSpeakers = ['sam', 'dean'], maxMessages = 3, avoidTopics = [], styleNudge = '', routing = null, quotable = [] } = opts;
+  const { mode, canon, memories, summary, trigger = {}, allowedSpeakers = ['sam', 'dean'], maxMessages = 3, avoidTopics = [], styleNudge = '', routing = null, quotable = [], blacklist = [] } = opts;
   const settings = getSettings();
   const addresses = effectiveAddresses(canon);
   const r = canon.relationship || {};
@@ -171,6 +172,9 @@ export function buildSystemPrompt(opts) {
     '- 回复前在内部自查（不要说出自查过程）：用户最近说了什么？你们俩各自说了什么？正在谈什么？哪些已经明确？现在最自然的回应是什么？',
     '- 两个人都在同一场谈话里：可以直接接对方上一句话，不要表现得像刚进来',
   ].join('\n'));
+
+  const blSection = blacklistPromptSection(blacklist, isGroup ? 'global' : mode);
+  if (blSection) L.push(blSection);
 
   L.push('【语言与口吻】用用户所用的语言回复（默认简体中文）。像真人发短信：口语、自然、可以有短句和不完整表达。不要用 markdown、不要标题列表。');
   L.push([
@@ -309,6 +313,9 @@ export async function buildRoundContext({ chatId, trigger, memories, recentMessa
 
   // 主动聊天话题冷却：注入最近聊过的话题让模型避开
   const avoidTopics = (trigger.kind === 'auto' || trigger.kind === 'nudge') ? recentAutoTopics() : [];
+  // 表达黑名单：每轮现取（增删改即时生效）
+  const { getActiveRules } = await import('../blacklist/store.js');
+  const blacklist = await getActiveRules();
   const quotable = quotableList((recentMessages || []).filter((m) => m.speaker !== 'system' && m.content && !m.meta?.hidden));
 
   const system = buildSystemPrompt({
@@ -321,6 +328,7 @@ export async function buildRoundContext({ chatId, trigger, memories, recentMessa
     maxMessages,
     avoidTopics,
     styleNudge: detectStyleNudge(recentMessages),
+    blacklist,
     routing: {
       mentions: trigger.mentions || [],
       quoteSpeaker: trigger.quoteSpeaker || null,

@@ -682,6 +682,95 @@ async function main() {
     try { const j = JSON.parse(iconCheck); iconOk = j.bad === 0; } catch { /* */ }
     record('场景17: 功能按钮无 Emoji 图标', iconOk, String(iconCheck).slice(0, 60));
 
+    // ---- 场景 18（表达黑名单）：添加→注入→违规重试→CRUD→持久化 ----
+    const bl = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const st = await import('/src/settings/state.js');
+        const db = await import('/src/storage/db.js');
+        const store = await import('/src/blacklist/store.js');
+        const check = await import('/src/blacklist/check.js');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'bl-violate', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        // 1) 从消息添加（模拟部分文本编辑：只拉黑一句话）
+        const rule = await store.addRule({ content: '这账我得跟你算算', type: 'exact', scope: 'global', sourceMessageId: 'test-msg' });
+        const rules = await store.getActiveRules();
+        if (!rules.length) return 'FAIL-add';
+        // 2) 下一次生成：提示词注入 + 违规重试
+        await c.sendUserMessage('group', '黑名单测试：这句话足够长不会触发跳过分支');
+        await new Promise(res => { const u = c.onControllerEvent(e => { if (e.type === 'round-end' && e.chatId === 'group') { u(); res(); } }); setTimeout(res, 30000); });
+        const msgs = await db.getMessages('group');
+        const hasClean = msgs.some(m => m.speaker === 'dean' && m.content === '换过的干净说法');
+        const hasViolating = msgs.some(m => m.speaker === 'dean' && m.content.includes('这账我得跟你算算'));
+        // 3) 诊断记录
+        const diag = c.getDiagnostics().find(d => d.blacklistRules !== undefined);
+        const diagOk = diag ? (diag.blacklistRules >= 1 && diag.blacklistViolations >= 1 && diag.blacklistRetried === true) : false;
+        // 4) 停用后立即解除（提示词不再注入）
+        await store.updateRule(rule.id, { enabled: false });
+        const activeAfter = await store.getActiveRules();
+        // 5) 编辑 + 删除
+        await store.updateRule(rule.id, { content: '改过的规则', enabled: true });
+        const edited = (await store.listRules({})).find(r => r.id === rule.id);
+        await store.deleteRule(rule.id);
+        const afterDel = (await store.listRules({})).filter(r => r.id === rule.id).length;
+        return JSON.stringify({ hasClean, hasViolating, diagOk, activeAfterDisabled: activeAfter.length === 0, editedContent: edited?.content, afterDel });
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let blOk = false;
+    let blDetail = String(bl);
+    try {
+      const j = JSON.parse(bl);
+      blOk = j.hasClean === true && j.hasViolating === false && j.diagOk === true && j.activeAfterDisabled === true && j.editedContent === '改过的规则' && j.afterDel === 0;
+      blDetail = '违规重试出干净内容:' + j.hasClean + ' 违禁未落库:' + !j.hasViolating + ' 诊断(规则+违规+重试):' + j.diagOk + ' 停用即解除:' + j.activeAfterDisabled + ' 编辑:' + j.editedContent + ' 删除:' + j.afterDel;
+    } catch { /* 保持 */ }
+    record('场景18: 黑名单全链路（注入/重试/CRUD/即时生效）', blOk, blDetail);
+    // 刷新后持久化
+    await navigate(`${APP}/#/blacklist`);
+    await sleep(600);
+    const blPersist = await text(`(async () => {
+      const store = await import('/src/blacklist/store.js');
+      const r1 = await store.addRule({ content: '持久化测试规则', type: 'habit', scope: 'sam' });
+      return r1.id;
+    })()`);
+    await navigate(`${APP}/#/home`);
+    await sleep(400);
+    await navigate(`${APP}/#/blacklist`);
+    await sleep(600);
+    const blAfter = await text(`(async () => {
+      const store = await import('/src/blacklist/store.js');
+      const rows = await store.listRules({});
+      return JSON.stringify({ found: rows.some(r => r.content === '持久化测试规则'), total: rows.length });
+    })()`);
+    let blpOk = false;
+    try { const j = JSON.parse(blAfter); blpOk = j.found; } catch { /* */ }
+    record('场景18: 刷新后规则持久化', blpOk, String(blAfter).slice(0, 40));
+    // 清理
+    await text(`(async () => {
+      const store = await import('/src/blacklist/store.js');
+      const rows = await store.listRules({});
+      for (const r of rows) await store.deleteRule(r.id);
+      const st = await import('/src/settings/state.js');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      return 'cleaned';
+    })()`);
+    // UI：消息菜单含「加入表达黑名单」
+    await navigate(`${APP}/#/chat/group`);
+    await sleep(600);
+    const menuHasBL = await text(`(async () => {
+      const bubbles = [...document.querySelectorAll('.msg-row:not(.system) .bubble')].filter(b => b.textContent.trim() && !b.closest('.typing-row'));
+      if (!bubbles.length) return 'no-bubbles';
+      bubbles[bubbles.length - 1].click();
+      await new Promise(r => setTimeout(r, 400));
+      const items = [...document.querySelectorAll('.action-sheet .sheet-item')];
+      const btn = items.find(b => b.textContent.includes('加入表达黑名单'));
+      if (!btn) return 'no-btn';
+      btn.click();
+      await new Promise(r => setTimeout(r, 400));
+      const modal = document.querySelector('.modal-box');
+      const ta = modal?.querySelector('textarea');
+      return modal && ta ? (ta.value.length > 0 ? 'prefilled' : 'empty-ta') : 'no-modal';
+    })()`);
+    record('场景18: 消息菜单→黑名单弹窗预填内容', menuHasBL === 'prefilled', String(menuHasBL).slice(0, 30));
+
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);
     if (passed < results.length) process.exitCode = 1;

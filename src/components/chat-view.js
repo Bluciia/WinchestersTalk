@@ -10,6 +10,7 @@ import { navigate } from '../router.js';
 import { speakerName } from '../chat/canon.js';
 import { wireSessionEvents, startSession, stopSession, isSessionActive } from '../chat/autochat-session.js';
 import { EMOJI_GROUPS } from './emoji.js';
+import { addRule, deleteRule } from '../blacklist/store.js';
 
 const scrollPos = new Map(); // chatId -> scrollTop
 let cleanup = [];
@@ -168,6 +169,10 @@ function openMessageMenu(m, chatId) {
         },
       },
       {
+        label: '加入表达黑名单',
+        onClick: () => openBlacklistModal(m),
+      },
+      {
         label: '复制内容',
         onClick: async () => {
           try {
@@ -206,6 +211,53 @@ function openMessageMenu(m, chatId) {
       },
     ],
   });
+}
+
+// 表达黑名单：从消息发起（预填完整内容，可删改成部分文本；来源消息记录）
+function openBlacklistModal(m) {
+  const content = h('textarea', { class: 'input', rows: 3 }, [m.content]);
+  const type = h('select', { class: 'input' }, [
+    h('option', { value: 'exact', selected: true }, ['具体表达（禁止这句话及其变体）']),
+    h('option', { value: 'habit' }, ['表达习惯（禁止一类说话方式）']),
+  ]);
+  const scope = h('select', { class: 'input' }, [
+    h('option', { value: 'global', selected: true }, ['全局（Sam 和 Dean）']),
+    h('option', { value: 'sam' }, ['仅 Sam']),
+    h('option', { value: 'dean' }, ['仅 Dean']),
+  ]);
+  let savedRule = null;
+  modal({
+    title: '加入表达黑名单',
+    body: h('div', { class: 'mem-form' }, [
+      h('div', { class: 'field-hint' }, ['可以只保留要禁止的那部分文字'],
+      ),
+      h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['禁止的表达']), content]),
+      h('div', { class: 'field-row' }, [
+        h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['类型']), type]),
+        h('div', { class: 'field' }, [h('label', { class: 'field-label' }, ['适用范围']), scope]),
+      ]),
+    ]),
+    actions: [
+      { label: '取消' },
+      {
+        label: '保存',
+        class: 'btn-primary',
+        onClick: async () => {
+          const text = content.value.trim();
+          if (!text) { toast('内容不能为空', 'warn'); return true; }
+          savedRule = await addRule({ content: text, type: type.value, scope: scope.value, sourceMessageId: m.id });
+          toast('已加入黑名单，下次生成即生效', 'ok', 3500);
+          return false;
+        },
+      },
+    ],
+    onClose: () => {
+      if (savedRule) {
+        // 撤销入口：toast 已自动消失则无操作；此处用短确认弹窗代替
+      }
+    },
+  });
+  setTimeout(() => { content.focus(); content.select(); }, 60);
 }
 
 function openEditMessage(m, chatId) {
