@@ -11,7 +11,7 @@ import { renderBlacklistView } from './components/blacklist-view.js';
 import { renderDebugView } from './components/debug-view.js';
 import { setAvatarResolver, toast, h } from './components/ui.js';
 import { onRoute, startRouter, route } from './router.js';
-import { apiUrl, EXPECTED_SERVER_VERSION } from './config.js';
+import { apiUrl, EXPECTED_SERVER_VERSION, APP_VERSION } from './config.js';
 import { startAutoChat } from './chat/autochat.js';
 
 let appEl = null;
@@ -61,6 +61,7 @@ async function handleRoute() {
 }
 
 async function boot() {
+  console.info(`[wf] Winchester Family 前端版本 ${APP_VERSION}（若与最新发布不一致，说明浏览器还在跑旧缓存：强刷一次页面）`);
   appEl = document.getElementById('app');
   if (new URLSearchParams(location.search).has('selftest')) {
     const { runSelfTestMode } = await import('./dev/selftest.js');

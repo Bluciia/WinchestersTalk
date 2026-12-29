@@ -396,6 +396,11 @@ async function main() {
       try {
         const c = await import('/src/chat/controller.js');
         const db = await import('/src/storage/db.js');
+        const st = await import('/src/settings/state.js');
+        // auto-fresh：内容与其他场景不重叠——主动轮的新颖性闸门会拦截与近期历史重复的生成，
+        // 复用 group-model 的「第一条/第二条」会被正确判为复读（场景 1 已落库）
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'auto-fresh', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        const restoreModel = async () => st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
         const before = (await db.getMessages('group')).length;
         const { triggerAutoNow } = await import('/src/chat/autochat.js');
         triggerAutoNow();
@@ -406,6 +411,7 @@ async function main() {
         const after = (await db.getMessages('group')).length;
         const meta = await import('/src/chat/autochat-meta.js');
         const topics = meta.recentAutoTopics();
+        await restoreModel();
         return JSON.stringify({ added: after - before, hasTopic: topics.length > 0 });
       } catch (e) { return 'ERR:' + e.message; }
     })()`);
@@ -815,6 +821,79 @@ async function main() {
       return String(msgs.length);
     })()`);
     record('场景19: 用户连发相同消息不受幂等影响', sameSend === '2', '落库=' + sameSend + '条（应为2）');
+
+    // ---- 场景 20（旁观模式真实性与跨轮防重复）----
+    // mock repeat-old 模型 = 复读机：每次主动轮都返回同一段「啤酒/肋排/牛奶」对话
+    // 第一次旁观 → 正常落库；第二次旁观 → 新颖性闸门应拦截（换词复读检测 + 静默提示）
+    await navigate(`${APP}/#/chat/group`);
+    await sleep(400);
+    const bystander = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const st = await import('/src/settings/state.js');
+        const db = await import('/src/storage/db.js');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'repeat-old', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        const waitRound = () => new Promise(res => { const u = c.onControllerEvent(e => { if (e.type === 'round-end' && e.chatId === 'group') { u(); res(e); } }); setTimeout(() => res(null), 30000); });
+        // 第一次旁观
+        c.requestAutoRound();
+        const r1 = await waitRound();
+        const firstCount = (await db.getMessages('group')).filter(m => m.speaker === 'dean' && m.content.includes('肋排腌上了')).length;
+        // 第二次旁观（模拟几小时后再次旁观：历史还在 48h 窗口内）
+        c.requestAutoRound();
+        const r2 = await waitRound();
+        const afterMsgs = await db.getMessages('group');
+        const secondCount = afterMsgs.filter(m => m.speaker === 'dean' && m.content.includes('肋排腌上了')).length;
+        const silenceHint = afterMsgs.filter(m => m.speaker === 'system' && /太像了|安静/.test(m.content || '')).length;
+        const diag = c.getDiagnostics().filter(d => d.kind === 'auto').slice(0, 2).map(d => d.result + '/' + (d.noveltyFirst || '-'));
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        return JSON.stringify({ firstCount, secondCount, silenceHint, diag, r1ok: Boolean(r1 && r1.ok), r2skipped: Boolean(r2 && r2.skipped) });
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let byOk = false;
+    let byDetail = String(bystander);
+    try {
+      const j = JSON.parse(bystander);
+      byOk = j.firstCount === 1 && j.secondCount === 1 && j.silenceHint >= 1;
+      byDetail = '首次旁观落库' + j.firstCount + '条 | 第二次旁观后仍' + j.secondCount + '条 | 静默提示' + j.silenceHint + '条 | diag=' + JSON.stringify(j.diag);
+    } catch { /* */ }
+    record('场景20: 旁观复读拦截（第二次同话题旁观不重复落库）', byOk, byDetail);
+
+    // 快速连发 5 条：串行调度 + 无重复消息（验收场景：多次快速点击发送）
+    const dupfixRapid = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const st = await import('/src/settings/state.js');
+        const db = await import('/src/storage/db.js');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        let rounds = 0;
+        const u = c.onControllerEvent(e => { if (e.type === 'round-end' && e.chatId === 'group') rounds++; });
+        const t0 = Date.now() - 1000;
+        for (let i = 1; i <= 20; i++) await c.sendUserMessage('group', '快速连发第' + i + '条测试消息');
+        while (rounds < 2 && Date.now() - t0 < 90000) await new Promise(r => setTimeout(r, 400));
+        u();
+        const msgs = (await db.getMessages('group')).filter(m => m.speaker === 'user' && m.ts >= t0 && /快速连发第/.test(m.content));
+        const aiMsgs = (await db.getMessages('group')).filter(m => (m.speaker === 'sam' || m.speaker === 'dean') && m.ts >= t0 && (/第一条/.test(m.content) || /第二条/.test(m.content)));
+        const counts = {};
+        for (const m of aiMsgs) counts[m.speaker + ':' + m.content] = (counts[m.speaker + ':' + m.content] || 0) + 1;
+        const dups = Object.entries(counts).filter(([, n]) => n > 1);
+        return JSON.stringify({ userMsgs: msgs.length, rounds, aiTotal: aiMsgs.length, dups: dups.length, sample: dups.slice(0, 2).map(([k, n]) => k + 'x' + n) });
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    let dupfixRapOk = false;
+    let dupfixRapDetail = String(dupfixRapid);
+    try {
+      const j = JSON.parse(dupfixRapid);
+      dupfixRapOk = j.userMsgs === 20 && j.rounds >= 2 && j.rounds <= 6 && j.dups === 0;
+      dupfixRapDetail = '用户' + j.userMsgs + '条→AI轮' + j.rounds + '轮 | 落库AI' + j.aiTotal + '条 | 重复' + j.dups + '组' + (j.sample && j.sample.length ? ' ' + j.sample.join(',') : '');
+    } catch { /* */ }
+    record('场景20: 连发20条合并为少数轮次且无重复落库', dupfixRapOk, dupfixRapDetail);
+
+    // 前端版本戳（排查线上旧缓存问题的锚点）
+    const dupfixVer = await text(`(async () => {
+      const cfg = await import('/src/config.js');
+      return typeof cfg.APP_VERSION === 'string' && cfg.APP_VERSION.length >= 8 ? cfg.APP_VERSION : '';
+    })()`);
+    record('场景20: 前端版本号可查（APP_VERSION=' + (dupfixVer || '缺失') + '）', Boolean(dupfixVer));
 
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);

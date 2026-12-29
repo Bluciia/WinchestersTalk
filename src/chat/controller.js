@@ -1,5 +1,5 @@
 // 聊天控制器：发送 → 上下文构建 → API 调用 → 流式渲染 → 落库 → 记忆/摘要
-import { getMessages, addMessage, updateMessage, del, newId } from '../storage/repository.js';
+import { getMessages, addMessage, updateMessage, del, newId, put } from '../storage/repository.js';
 import { getSettings, getChatMeta, updateChatMeta } from '../settings/state.js';
 import { buildRoundContext } from './prompt.js';
 import { parseGroupMessages, splitPrivateMessages, normalizeAiMessages } from './parse.js';
@@ -11,6 +11,8 @@ import { recordAutoTopic } from './autochat-meta.js';
 import { memoryScopeOf } from '../memory/store.js';
 import { findViolations, blacklistRetryInstruction } from '../blacklist/check.js';
 import { getActiveRules } from '../blacklist/store.js';
+import { isRepetitiveBatch, repetitionRetryInstruction, sceneNow } from './novelty.js';
+import { APP_VERSION } from '../config.js';
 
 // ---------- 事件 ----------
 const listeners = new Set();
@@ -36,27 +38,62 @@ export function _debugInfo() {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-// 消息落库最终防线：requestId 幂等 + 2 秒内同 speaker+content 防抖
-// 不管上游调度/解析/重试出什么问题，这里保证不重复入库
-async function saveAiMessage(chatId, msgData, turnSavedKeys, recentSaveTimes, diag) {
-  const key = `${msgData.speaker}:${String(msgData.content).normalize('NFC').trim().slice(0, 200)}`;
+// 消息落库最终防线（三层）：
+// 1) 同轮 requestId 幂等（Set）
+// 2) 跨轮防抖：模块级 Map（曾因 Map 建在 runRound 里而只对单轮生效——跨轮重复从未被挡住，已修）
+// 3) 落库前 DB 窗口检查：同 chat+speaker+NFC 同文 15 秒内已存在 → 跳过
+//    （IndexedDB 为全浏览器共享，这一层同时覆盖多标签页/多窗口并发生成）
+// 用户消息不走此函数：用户真的连发相同消息不受任何影响
+const crossRoundSaves = new Map(); // `${chatId}|${speaker}|${content}` -> ts（模块级，真跨轮）
+const CROSS_ROUND_MS = 15000;      // AI 角色在 15 秒内不会合理地逐字重发同一句话
+const DB_DEDUP_WINDOW_MS = 15000;
+
+async function findRecentDuplicateInDb(chatId, msgData) {
+  try {
+    const msgs = await getMessages(chatId);
+    const cutoff = Date.now() - DB_DEDUP_WINDOW_MS;
+    const target = String(msgData.content).normalize('NFC').trim();
+    for (let i = msgs.length - 1; i >= 0 && i >= msgs.length - 30; i--) {
+      const m = msgs[i];
+      if (!m || m.speaker !== msgData.speaker || !m.ts || m.ts < cutoff) continue;
+      if (String(m.content).normalize('NFC').trim() === target) return m;
+    }
+  } catch { /* 查询失败不阻断保存 */ }
+  return null;
+}
+
+async function saveAiMessage(chatId, msgData, turnSavedKeys, diag) {
+  const key = `${chatId}|${msgData.speaker}|${String(msgData.content).normalize('NFC').trim().slice(0, 200)}`;
   // 1) 同轮幂等：同一 requestId 已保存过完全相同的内容 → 跳过
   if (turnSavedKeys.has(key)) {
     if (diag) diag.dedupSkipped = (diag.dedupSkipped || 0) + 1;
-    console.debug('[wf-idem] 同轮重复跳过:', key.slice(0, 50));
+    console.debug('[wf-idem] 同轮重复跳过:', key.slice(0, 60));
     return null;
   }
-  // 2) 跨轮防抖：2 秒内同 speaker+content → 跳过（用户真的连发相同消息不受影响：
-  //    用户消息不走此函数；AI 角色在 2 秒内不会合理地重发完全相同的消息）
-  const lastSave = recentSaveTimes.get(key);
-  if (lastSave && Date.now() - lastSave < 2000) {
+  // 2) 跨轮防抖（内存）：15 秒内同 speaker+content → 跳过
+  const lastSave = crossRoundSaves.get(key);
+  if (lastSave && Date.now() - lastSave < CROSS_ROUND_MS) {
     if (diag) diag.dedupSkipped = (diag.dedupSkipped || 0) + 1;
-    console.debug('[wf-idem] 2秒内重复跳过:', key.slice(0, 50));
+    console.info('[wf-idem] 跨轮重复跳过:', key.slice(0, 60));
+    return null;
+  }
+  // 3) DB 窗口检查：覆盖页面刷新、跨标签页（IndexedDB 共享）等内存层覆盖不到的场景
+  const dbDupe = await findRecentDuplicateInDb(chatId, msgData);
+  if (dbDupe) {
+    if (diag) diag.dbDedupSkipped = (diag.dbDedupSkipped || 0) + 1;
+    console.info('[wf-idem] DB 窗口重复跳过:', key.slice(0, 60), '已有 id=', dbDupe.id);
     return null;
   }
   turnSavedKeys.add(key);
-  recentSaveTimes.set(key, Date.now());
-  return await addMessage(msgData);
+  crossRoundSaves.set(key, Date.now());
+  if (crossRoundSaves.size > 500) { // 防泄漏：清掉过期项
+    const now = Date.now();
+    for (const [k, t] of crossRoundSaves) if (now - t > CROSS_ROUND_MS) crossRoundSaves.delete(k);
+  }
+  if (diag) diag.persistenceAttempt = (diag.persistenceAttempt || 0) + 1;
+  const saved = await addMessage(msgData);
+  if (diag && saved) diag.persistenceSuccess = (diag.persistenceSuccess || 0) + 1;
+  return saved;
 }
 
 const REPAIR_INSTRUCTION = '你上一次的输出不是合法的 JSON 数组，或发言者不在允许范围内。请重新输出：只输出一个 JSON 数组，形如 [{"speaker":"...","content":"..."}]，speaker 只能在允许值内，不要任何其他文字、解释或代码块。';
@@ -67,7 +104,7 @@ const REPAIR_INSTRUCTION = '你上一次的输出不是合法的 JSON 数组，�
 const roundChains = new Map(); // chatId -> Promise（已 catch，链不中断）
 const queuedTriggers = new Map(); // chatId -> 数组（排队的触发）
 const busyChats = new Set(); // 同步置位的忙标记（schedule 到 runRound 启动之间无竞态空窗）
-let queueDepthLimit = 3;
+let queueDepthLimit = 8;
 
 export function isPending(chatId) {
   return busyChats.has(chatId);
@@ -93,9 +130,32 @@ function scheduleRound(chatId, trigger, { queueIfBusy = false } = {}) {
   return next;
 }
 
+// 合并同一会话排队的用户触发：只保留最后一个 user 触发，更早的以 coalesced 结束。
+// 它们的用户消息都已落库（历史完整），最后一轮会读到全部内容并统一回复——
+// 快速连发 N 条不应堆积 N 轮生成（曾因此把同一句回复排队生成多次）。
+function coalesceQueuedUserTriggers(q) {
+  let lastUser = -1;
+  for (let i = q.length - 1; i >= 0; i--) {
+    if (q[i].trigger.kind === 'user') { lastUser = i; break; }
+  }
+  if (lastUser <= 0) return;
+  const kept = [];
+  for (let i = 0; i < q.length; i++) {
+    if (q[i].trigger.kind === 'user' && i < lastUser) {
+      q[i].resolve({ ok: true, coalesced: true });
+      continue;
+    }
+    kept.push(q[i]);
+  }
+  q.length = 0;
+  q.push(...kept);
+}
+
 function drainQueue(chatId) {
   const q = queuedTriggers.get(chatId);
   if (!q || !q.length) return;
+  coalesceQueuedUserTriggers(q);
+  if (!q.length) return;
   const { trigger, resolve } = q.shift();
   const prev = roundChains.get(chatId) || Promise.resolve();
   const next = prev.then(() => runRound(chatId, trigger));
@@ -104,11 +164,17 @@ function drainQueue(chatId) {
 }
 
 // ---------- 诊断日志（#/debug 面板查看；不含 Key） ----------
+// 内存环 + IndexedDB 镜像（kv 'diag:recent'，最近 30 轮）：刷新页面后仍可回查，
+// 以后出问题不再只能看截图猜。
 const diagLog = [];
 function pushDiag(entry) {
   diagLog.unshift(entry);
   if (diagLog.length > 60) diagLog.length = 60;
   try { console.debug('[wf-diag]', entry); } catch { /* noop */ }
+  try {
+    const slim = diagLog.slice(0, 30).map((d) => ({ ...d, memoryIds: Array.isArray(d.memoryIds) ? d.memoryIds.length : 0 }));
+    put('kv', slim, 'diag:recent').catch(() => { /* 存不进就算了 */ });
+  } catch { /* noop */ }
 }
 export function getDiagnostics() { return [...diagLog]; }
 export function clearDiagnostics() { diagLog.length = 0; }
@@ -174,9 +240,9 @@ export async function editMessage(chatId, messageId, newContent, { regenerateAft
   emit('message-updated', { chatId, message: msg });
   if (regenerateAfter) {
     await removeMessagesAfter(chatId, messageId, { inclusive: false });
-    // 以这条消息为起点重新生成
+    // 以这条消息为起点重新生成（走调度链：串行 + 跨标签页锁，不直接 runRound 并发）
     if (msg.speaker === 'user') {
-      runRound(chatId, { kind: 'user', text: msg.content, userMsgId: msg.id }).catch(() => {});
+      scheduleRound(chatId, { kind: 'user', text: msg.content, userMsgId: msg.id, regenerate: true }, { queueIfBusy: true }).catch(() => {});
     } else {
       regenerateFromMessage(chatId, messageId).catch(() => {});
     }
@@ -243,7 +309,7 @@ export async function regenerateFromMessage(chatId, messageId) {
     emit('message-removed', { chatId, id: msgs[i].id });
   }
   const userMsg = msgs[userIdx];
-  runRound(chatId, { kind: 'user', text: userMsg.content, userMsgId: userMsg.id, regenerate: true }).catch(() => {});
+  scheduleRound(chatId, { kind: 'user', text: userMsg.content, userMsgId: userMsg.id, regenerate: true }, { queueIfBusy: false }).catch(() => {});
   return { ok: true };
 }
 
@@ -287,7 +353,32 @@ export async function retryRound(chatId) {
   return { ok: true };
 }
 
+// ---------- 跨标签页单飞（Web Locks API）----------
+// IndexedDB 全浏览器共享：两个标签页/PWA 窗口同时各跑一轮会互相看不到对方的未落库消息，
+// 造成旧快照并发与跨页重复。用 navigator.locks 保证同一会话同一时刻只有一个标签页在生成。
+// 旧浏览器没有 LockManager → 自动退化为无锁（单页场景仍然安全：页内有串行链）。
 export async function runRound(chatId, trigger) {
+  if (typeof navigator === 'undefined' || !navigator.locks?.request) {
+    return runRoundInner(chatId, trigger);
+  }
+  const lockName = `wf-round:${chatId}`;
+  const probe = await navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+    if (!lock) return { busy: true };
+    return { busy: false, value: await runRoundInner(chatId, trigger) };
+  });
+  if (!probe?.busy) return probe?.value;
+  // 锁被另一标签页持有：
+  // - 用户/重试触发：不允许丢，排队等对方释放后再跑（阻塞式获取）
+  // - auto/nudge：本轮静默跳过（角色可以暂时没话说）
+  if (trigger.kind === 'user' || trigger.kind === 'retry') {
+    console.info(`[wf-lock] ${chatId} 另一标签页正在生成，本轮排队等待`);
+    return navigator.locks.request(lockName, () => runRoundInner(chatId, trigger));
+  }
+  console.info(`[wf-lock] ${chatId} 另一标签页正在生成，${trigger.kind} 轮跳过`);
+  return { ok: true, skipped: 'lock-held-by-other-tab' };
+}
+
+async function runRoundInner(chatId, trigger) {
   const settings = getSettings();
   const ac = new AbortController();
   pending.set(chatId, ac);
@@ -299,19 +390,22 @@ export async function runRound(chatId, trigger) {
   const startedAt = Date.now();
   const requestId = newId('req');
   const turnSavedKeys = new Set(); // 本轮已落库的 speaker+content 集合（requestId 级幂等）
-  const recentSaveTimes = new Map(); // speaker+content -> 上次保存时间（跨轮 2 秒防抖）
   const diag = {
     requestId,
     conversationId: chatId,
     turnId,
     kind: trigger.kind,
+    triggerSource: trigger.kind + (trigger.regenerate ? ':regenerate' : ''),
     startedAt,
+    appVersion: APP_VERSION,
+    scene: sceneNow(startedAt),
     speakers: [],
     historyMessages: 0,
     lastMessageId: null,
     memoryIds: [],
     memoryScopes: [],
     summaryChars: 0,
+    retryCount: 0,
     result: '',
   };
   try {
@@ -354,11 +448,15 @@ export async function runRound(chatId, trigger) {
       // 可被 AI 引用的近期消息（id → 消息），供 quoteMessageId 校验与快照
       const quotableMap = new Map(recent.filter((m) => m.speaker !== 'system' && !m.meta?.hidden).slice(-12).map((m) => [m.id, m]));
       const quotableIds = new Set(quotableMap.keys());
+      const t0 = Date.now();
       const first = await streamChat({ system: ctx.system, messages: ctx.transcript, signal: ac.signal, jsonMode: true });
+      diag.streamMs = Date.now() - t0;
+      diag.modelChars = (first.text || '').length;
       let msgs;
       try {
         msgs = parseGroupMessages(first.text, ctx.allowedSpeakers, quotableIds);
       } catch (e1) {
+        diag.retryCount += 1; // JSON 修复重试
         emit('typing', { chatId, speaker: null });
         const repair = [
           ...ctx.transcript,
@@ -382,6 +480,7 @@ export async function runRound(chatId, trigger) {
         diag.blacklistRules = blRules.length;
         if (violations.length) {
           diag.blacklistViolations = violations.length;
+          diag.retryCount += 1; // 黑名单重试
           emit('typing', { chatId, speaker: ctx.allowedSpeakers[0] });
           const blRetry = await streamChat({
             system: `${ctx.system}\n\n${blacklistRetryInstruction(violations)}`,
@@ -400,6 +499,43 @@ export async function runRound(chatId, trigger) {
         }
       }
       emit('typing', { chatId, speaker: null });
+
+      // ---- 主动/手动双人聊天的新颖性闸门（结构性防复读，不是提示词碰运气） ----
+      // 生成的整批消息与近期（48h）对话高度重复 → 一次重写；仍重复 → 本轮静默。
+      // 只约束 auto/nudge（角色自发的场合允许「暂时没话说」）；用户触发的轮次不做闸门。
+      if ((trigger.kind === 'auto' || trigger.kind === 'nudge')) {
+        let verdict = isRepetitiveBatch(msgs, recent);
+        diag.noveltyFirst = verdict.repetitive ? 'repeat' : 'fresh';
+        if (verdict.repetitive) {
+          diag.retryCount += 1; // 复读重写
+          diag.noveltySample = verdict.sample;
+          emit('typing', { chatId, speaker: ctx.allowedSpeakers[0] });
+          const novRetry = await streamChat({
+            system: `${ctx.system}\n\n${repetitionRetryInstruction(verdict.sample)}`,
+            messages: ctx.transcript, signal: ac.signal, jsonMode: true,
+          });
+          try {
+            const nm = normalizeAiMessages(parseGroupMessages(novRetry.text, ctx.allowedSpeakers, quotableIds));
+            msgs = nm; // 空数组 = 模型自觉选择沉默，同样走静默分支
+            verdict = isRepetitiveBatch(msgs, recent);
+            diag.noveltySecond = verdict.repetitive ? 'repeat' : (msgs.length ? 'fresh' : 'silent');
+          } catch { /* 重试解析失败：维持原判 */ }
+          emit('typing', { chatId, speaker: null });
+        }
+        if (verdict.repetitive || !msgs.length) {
+          diag.result = 'skipped:novelty';
+          recordAutoTopic(msgs.length ? msgs[0].content : (diag.noveltySample || '')).catch(() => {});
+          const hint = await addMessage({
+            chatId, speaker: 'system', status: 'info',
+            content: msgs.length ? '（他们俩想说的话和最近聊过的太像了——没有新进展就不复读，先安静一会儿）' : '（他们俩这会儿没什么新话题——安静也是过日子的一部分）',
+            ts: Date.now(),
+          });
+          emit('message-added', { chatId, message: hint });
+          emit('round-end', { chatId, ok: true, count: 0, skipped: true });
+          return;
+        }
+      }
+
       // 让位基准：只对【本轮生成期间】新到的用户消息让位（startedAt 在排队等待之后，
       // 因此排队在前面的用户消息不会误杀本轮——它们会正常先后各自生成）
       const userBaselineTs = startedAt - 1;
@@ -424,7 +560,7 @@ export async function runRound(chatId, trigger) {
         const saved = await saveAiMessage(chatId, {
           chatId, speaker: m.speaker, content: m.content, ts: Date.now(), status: 'ok',
           meta: { turnId, requestId, ...(aiQuote ? { quote: aiQuote } : {}) },
-        }, turnSavedKeys, recentSaveTimes, diag);
+        }, turnSavedKeys, diag);
         if (!saved) continue; // 幂等跳过
         if (aiQuote) quotableMap.set(saved.id, saved);
         emit('typing', { chatId, speaker: null });
@@ -449,7 +585,7 @@ export async function runRound(chatId, trigger) {
             const saved = await saveAiMessage(chatId, {
               chatId, speaker, content: seg, ts: Date.now(), status: 'ok',
               meta: { turnId, requestId },
-            }, turnSavedKeys, recentSaveTimes, diag);
+            }, turnSavedKeys, diag);
             if (!saved) { persistedSegs++; continue; }
             emit('message-added', { chatId, message: saved });
             roundMsgs.push(saved);
@@ -491,10 +627,26 @@ export async function runRound(chatId, trigger) {
         }
       }
       if (openSeg.trim()) {
+        // 私聊主动/提醒轮的新颖性闸门：末段与近期对话高度重复 → 静默（私聊不重试，一次判定）
+        if (trigger.kind === 'auto' || trigger.kind === 'nudge') {
+          const v = isRepetitiveBatch([{ speaker, content: openSeg }], recent);
+          diag.noveltyFirst = v.repetitive ? 'repeat' : 'fresh';
+          if (v.repetitive) {
+            diag.result = 'skipped:novelty';
+            const hint = await addMessage({
+              chatId, speaker: 'system', status: 'info',
+              content: '（想说的话和最近说过的太像了——没有新内容就不打扰了）',
+              ts: Date.now(),
+            });
+            emit('message-added', { chatId, message: hint });
+            emit('round-end', { chatId, ok: true, count: 0, skipped: true });
+            return;
+          }
+        }
         const saved = await saveAiMessage(chatId, {
           chatId, speaker, content: openSeg.trim(), ts: Date.now(), status: 'ok',
           meta: { turnId, requestId },
-        }, turnSavedKeys, recentSaveTimes, diag);
+        }, turnSavedKeys, diag);
         if (saved) {
           emit('message-added', { chatId, message: saved });
           roundMsgs.push(saved);

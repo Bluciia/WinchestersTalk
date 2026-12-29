@@ -342,6 +342,12 @@ function setTyping(speaker) {
 function appendMessage(m) {
   if (!view || m.chatId !== view.chatId) return;
   removeLiveBubble();
+  // 同 id 已有行 → 原位替换（防御任何上游重复 emit 造成同一消息渲染多份）
+  const existing = view.msgArea.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+  if (existing) {
+    existing.replaceWith(renderMessageEl(m, view.chatId));
+    return;
+  }
   const last = view.lastTs;
   if (!last || m.ts - last > 10 * 60 * 1000) view.msgArea.append(daySep(m.ts));
   view.lastTs = m.ts;

@@ -188,6 +188,47 @@ async function unitTests() {
   const ri = blc.blacklistRetryInstruction([{ ruleContent: '这账我得跟你算算' }]);
   record('bl: 重试指令含标记与规则', ri.includes('BLACKLIST-RETRY') && ri.includes('这账我得跟你算算'));
 
+  // 主动聊天新颖性与场景（纯函数）
+  const nv = await import('../src/chat/novelty.js');
+  record('nv: 相似度全同=1 不同=0',
+    nv.similarity('肋排腌上了，啤酒还捎不捎', '肋排腌上了，啤酒还捎不捎') === 1
+    && nv.similarity('今晚研究怪物档案', '肋排腌上了，啤酒还捎不捎') < 0.1);
+  // 生产实例：14:10 与 16:25 两次旁观的「换词复读」对话必须命中阈值
+  const simReal = nv.similarity('Sammy，肋排腌上了。你那瓶啤酒还捎不捎？', 'Sammy，你那瓶啤酒还捎不捎？肋排已经腌上了');
+  record('nv: 生产换词复读实例命中阈值（≥0.6）', simReal >= 0.6, `实测=${simReal.toFixed(2)}`);
+  const nvNow = Date.now();
+  const histReplay = [
+    { speaker: 'dean', content: 'Sammy，你那瓶啤酒还捎不捎？肋排已经腌上了', ts: nvNow - 2 * 3600e3 },
+    { speaker: 'sam', content: '捎。我这就往回走', ts: nvNow - 2 * 3600e3 + 1 },
+    { speaker: 'dean', content: '路上顺便看一眼牛奶还有没有，没了带一盒回来', ts: nvNow - 2 * 3600e3 + 2 },
+  ];
+  const genReplay = [
+    { speaker: 'dean', content: 'Sammy，肋排腌上了。你那瓶啤酒还捎不捎？' },
+    { speaker: 'sam', content: '捎。我这就往回走。' },
+  ];
+  record('nv: 整批复读判定为 repetitive', nv.isRepetitiveBatch(genReplay, histReplay).repetitive === true);
+  const genMixed = [...genReplay, { speaker: 'dean', content: '对了，Baby 的副驾门有点异响，明天我看看' }];
+  record('nv: 部分重复不算整批复读（有新内容即放行）', nv.isRepetitiveBatch(genMixed, histReplay).repetitive === false);
+  record('nv: 48h 窗口外的历史不参与', nv.isRepetitiveBatch(genReplay, histReplay.map((m) => ({ ...m, ts: nvNow - 72 * 3600e3 }))).repetitive === false);
+  record('nv: 短消息（<8 字）不参与判定', nv.isRepetitiveBatch([{ speaker: 'sam', content: '捎' }], histReplay).repetitive === false);
+  record('nv: 空历史不误判', nv.isRepetitiveBatch(genReplay, []).repetitive === false);
+  const lexHot = nv.detectLexicalOveruse([
+    { speaker: 'dean', content: '啤酒还捎不捎？' },
+    { speaker: 'sam', content: '捎。' },
+    { speaker: 'dean', content: '还有别的要捎的吗？' },
+    { speaker: 'sam', content: '帮我捎包烟' },
+    { speaker: 'dean', content: '行，顺便捎盒牛奶' },
+  ]);
+  record('nv: 「捎」机械复用触发软提醒（话题名词「啤酒」不误报）', lexHot.includes('捎') && !lexHot.includes('啤'), lexHot.slice(0, 50));
+  const lexOk = nv.detectLexicalOveruse([
+    { speaker: 'dean', content: '今晚我做肋排' }, { speaker: 'sam', content: '好，我买牛奶回来' },
+    { speaker: 'dean', content: '车我修好了' }, { speaker: 'sam', content: '明天去看电影吗' },
+  ]);
+  record('nv: 正常多样对话不触发词汇提醒', lexOk === '');
+  const rri = nv.repetitionRetryInstruction('肋排腌上了');
+  record('nv: 复读重写指令含空数组选项与禁复读', rri.includes('[]') && rri.includes('禁止'));
+  record('nv: sceneNow 含时段与星期', /周[一二三四五六日]/.test(nv.sceneNow()) && /[上下]午|晚上|清晨|中午|傍晚|凌晨|深夜/.test(nv.sceneNow()));
+
   // 风格检测（P2）
   const { detectStyleNudge } = await import('../src/chat/prompt.js');
   record('style: 元话语触发提醒', detectStyleNudge([

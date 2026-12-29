@@ -107,6 +107,15 @@ const server = http.createServer((req, res) => {
       // 私聊极端场景：流式输出重复 ||| 分段
       return sendAny(res, isGemini, ['重复内容|||重复内容|||重复内容|||重复内容|||重复内容|||重复内容']);
     }
+    if (model === 'repeat-old') {
+      // 主动聊天复读机：无论上下文如何，每次都返回同一段「啤酒/肋排/牛奶」对话
+      // （模拟生产环境不同时间旁观生成相同对话的模型行为）
+      return sendAny(res, isGemini, ['[{"speaker":"dean","content":"Sammy，肋排腌上了。你那瓶啤酒还捎不捎？"},{"speaker":"sam","content":"捎。我这就往回走。"},{"speaker":"dean","content":"路上顺便看一眼牛奶还有没有，没了带一盒回来"}]']);
+    }
+    if (model === 'auto-fresh') {
+      // 主动聊天新内容（与全文件其他 mock 内容不重叠，供新颖性闸门场景使用）
+      return sendAny(res, isGemini, ['[{"speaker":"sam","content":"车库的工具箱我理好了，缺一卷电工胶带"},{"speaker":"dean","content":"知道了，明天补货的时候一起带上"}]']);
+    }
     if (model === 'bl-violate') {
       // 默认返回含违禁表达的 JSON；看到 BLACKLIST-RETRY 标记后返回干净内容
       if (String(sys).includes('BLACKLIST-RETRY')) {
