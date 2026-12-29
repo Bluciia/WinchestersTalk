@@ -117,7 +117,7 @@ function setupViewport() {
 // 离线状态横幅（明确提示，不假装一切正常）
 function setupOfflineIndicator() {
   if (typeof navigator.onLine !== 'boolean') return;
-  const banner = h('div', { class: 'offline-banner' }, ['📴 当前离线——可以浏览已加载的内容，发消息要等联网']);
+  const banner = h('div', { class: 'offline-banner' }, ['当前离线——可以浏览已加载的内容，发消息要等联网']);
   document.body.append(banner);
   const update = () => {
     const offline = !navigator.onLine;

@@ -100,3 +100,9 @@ body.skin-retro .day-sep { background: rgba(90, 102, 120, 0.18); color: #464e58;
 body.skin-retro .messages { background: var(--chat-bg-override, var(--chat-bg)); }
 body.skin-retro .settings-body { background: #e9ebef; }
 body.skin-retro .memory-screen { background: #e9ebef; }
+
+/* 引用与高亮主题色（UI 专项） */
+body.skin-retro {
+  --quote-accent: #2f7a1a;
+  --hl-glow: rgba(47, 122, 26, 0.38);
+}

@@ -10,14 +10,14 @@ import { autoChatStatus } from '../chat/autochat-meta.js';
 import { maybeSummarize } from '../memory/summary.js';
 
 const SUBTITLES = {
-  profile: '👤 用户资料',
-  relationship: '👨‍👩‍👧 关系与称呼',
-  avatars: '🖼️ 头像',
-  appearance: '🎨 外观与皮肤',
-  api: '🔌 AI 服务商',
-  proactive: '🌙 主动聊天',
-  data: '💾 数据管理',
-  advanced: '⚙️ 高级设置',
+  profile: '用户资料',
+  relationship: '关系与称呼',
+  avatars: '头像',
+  appearance: '外观与皮肤',
+  api: 'AI 服务商',
+  proactive: '主动聊天',
+  data: '数据管理',
+  advanced: '高级设置',
 };
 
 function field(labelText, inputEl, hint) {

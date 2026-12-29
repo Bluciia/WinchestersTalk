@@ -92,7 +92,7 @@ function renderMessageEl(m, chatId) {
         ev.stopPropagation();
         await jumpToMessage(q.messageId);
       },
-    }, [renderQuoteCardInner(q)]));
+    }, [buildQuoteCard(q)]));
   }
   stack.append(h('div', {
     class: `bubble ${hidden ? 'bubble-hidden' : ''}`,
@@ -111,17 +111,24 @@ function quoteSpeakerLabel(sp) {
   return sp === 'user' ? '我' : sp === 'sam' ? 'Sam' : 'Dean';
 }
 
-async function renderQuoteCardInner(q) {
-  const wrap = [];
-  const orig = await findMessageById(q.messageId);
-  if (orig) {
-    wrap.push(`${quoteSpeakerLabel(orig.speaker)}：${String(orig.content).slice(0, 42)}${String(orig.content).length > 42 ? '…' : ''}`);
-  } else if (q.content) {
-    wrap.push(`${quoteSpeakerLabel(q.speaker)}：${String(q.content).slice(0, 42)}${String(q.content).length > 42 ? '…' : ''}`);
+// 同步渲染引用卡片（必须同步：h() 的 children 不能是 Promise——曾因此渲染出 [object Promise]）
+function buildQuoteCard(q) {
+  const el = h('div', { class: 'quote-card-inner' }, [
+    h('span', { class: 'quote-name' }, [`${quoteSpeakerLabel(q.speaker)}：`]),
+    h('span', { class: 'quote-text' }, ['']),
+  ]);
+  const text = String(q.content || '').trim();
+  if (text) {
+    el.querySelector('.quote-text').textContent = text.length > 56 ? `${text.slice(0, 56)}…` : text;
   } else {
-    wrap.push('原消息已删除');
+    // 无快照：异步查原消息（有则填内容，无则显示已删除）——不阻塞渲染
+    el.querySelector('.quote-text').textContent = '…';
+    findMessageById(q.messageId).then((orig) => {
+      const t = orig ? String(orig.content).trim() : '';
+      el.querySelector('.quote-text').textContent = t ? (t.length > 56 ? `${t.slice(0, 56)}…` : t) : '原消息已删除';
+    }).catch(() => { el.querySelector('.quote-text').textContent = '原消息已删除'; });
   }
-  return wrap;
+  return el;
 }
 
 async function findMessageById(id) {
@@ -133,11 +140,13 @@ async function findMessageById(id) {
 
 async function jumpToMessage(id) {
   if (!view) return;
-  const el = view.msgArea.querySelector(`[data-id="${CSS.escape(id)}"]`);
-  if (!el) { toast('原消息不在当前加载范围内', 'warn'); return; }
-  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  el.classList.add('flash-highlight');
-  setTimeout(() => el.classList.remove('flash-highlight'), 1600);
+  const row = view.msgArea.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  if (!row) { toast('原消息不在当前加载范围内', 'warn'); return; }
+  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  // 高亮整条消息（气泡+头像行），主题变量着色，动画结束恢复
+  const bubble = row.querySelector('.bubble');
+  (bubble || row).classList.add('flash-highlight');
+  setTimeout(() => (bubble || row).classList.remove('flash-highlight'), 1700);
 }
 
 // 消息操作菜单（第二阶段：复制/信息/编辑/撤回/删除/重新生成）
@@ -350,7 +359,7 @@ function renderQuoteBar() {
     ]),
     h('button', { class: 'quote-bar-cancel', onclick: clearQuote, title: '取消引用' }, ['✕']),
   ]);
-  view.input.parentElement.parentElement.insertBefore(view.quoteBar, view.input.parentElement.parentElement.firstChild);
+  view.composer.insertBefore(view.quoteBar, view.composerRow);
 }
 
 // ---- @ 成员菜单 ----
@@ -370,7 +379,7 @@ function showMentionMenu(matchText) {
       label: `@${nick && nick.length <= 6 ? nick + ' · ' : ''}${mrow.id === 'sam' ? 'Sam' : 'Dean'}`,
     };
   });
-  view.mentionMenu = h('div', { class: 'mention-menu' }, [
+  view.composer.insertBefore(view.mentionMenu = h('div', { class: 'mention-menu' }, [
     ...rows.map((r) => h('div', {
       class: 'mention-row',
       onclick: () => {
@@ -394,8 +403,7 @@ function showMentionMenu(matchText) {
         h('div', { class: 'mention-sub' }, ['两人都会收到，谁自然谁回']),
       ]),
     ]),
-  ]);
-  view.input.parentElement.parentElement.insertBefore(view.mentionMenu, view.input.parentElement.parentElement.firstChild);
+  ], null), view.composerRow);
 }
 
 function hideMentionMenu() {
@@ -461,7 +469,7 @@ export async function renderChatView(container, chatId) {
     autosize();
     updateComposerState();
   });
-  const newMsgPill = h('button', { class: 'new-msg-pill', onclick: () => scrollToBottom(true) }, ['↓ 新消息']);
+  const newMsgPill = h('button', { class: 'new-msg-pill', onclick: () => scrollToBottom(true) }, [icon('chevronDown', 13), ' 新消息']);
 
   const header = h('header', { class: 'chat-header' }, [
     h('button', { class: 'hdr-btn hdr-back', onclick: () => navigate('#/home') }, [
@@ -489,23 +497,24 @@ export async function renderChatView(container, chatId) {
           }
           updateBystanderBtn();
         },
-      }, ['👁 旁观']) : null,
+      }, [icon('eye', 16), ' 旁观']) : null,
       h('button', {
         class: 'hdr-btn hdr-nudge',
-        title: isGroup ? '让他们俩聊聊天（不需要你发言）' : `让 TA 主动说句话`,
+        title: isGroup ? '让他们俩聊聊天（不需要你发言）' : '让 TA 主动说句话',
         onclick: () => {
           const r = nudge(chatId);
           if (r && !r.ok && r.error) toast(r.error, 'warn');
         },
-      }, [isGroup ? '🎲 聊聊' : '💬']),
+      }, [icon('chat', 16), isGroup ? ' 聊聊' : ' 说话']),
     ]),
   ]);
 
-  const composer = h('footer', { class: 'composer' }, [
+  const composerRow = h('div', { class: 'composer-row' }, [
     emojiBtn,
     h('div', { class: 'input-wrap' }, [input]),
     sendBtn,
   ]);
+  const composer = h('footer', { class: 'composer' }, [composerRow]);
 
   const screen = h('div', { class: `screen chat-screen`, dataset: { chat: chatId } }, [
     buildFauxStatusbar(),
@@ -517,7 +526,7 @@ export async function renderChatView(container, chatId) {
   container.append(screen);
 
   view = {
-    chatId, msgArea, input, sendBtn, emojiPanel, newMsgPill,
+    chatId, msgArea, input, sendBtn, emojiPanel, newMsgPill, composer, composerRow,
     liveEl: null, typingEl: null, lastTs: 0,
     quoteTarget: null,        // 待发送的引用 {id, speaker, content, ts}
     pendingMentions: new Set(), // 结构化 @ 目标（内部 ID）

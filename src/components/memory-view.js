@@ -1,5 +1,5 @@
 // 家庭记忆管理：查看 / 添加 / 编辑 / 删除 / 置顶 / 筛选 / 来源与可见范围
-import { h, toast, confirmDialog, modal, fmtFull } from './ui.js';
+import { h, toast, confirmDialog, modal, fmtFull, icon } from './ui.js';
 import { listMemories, addMemory, updateMemory, deleteMemory, memoryStats, sourceLabel, scopeLabel, memoryScopeOf } from '../memory/store.js';
 import { navigate } from '../router.js';
 
@@ -173,7 +173,7 @@ export function renderMemoryView(container) {
         h('div', { class: 'hdr-texts' }, [h('div', { class: 'hdr-title' }, ['家庭记忆'])]),
       ]),
       h('div', { class: 'hdr-right' }, [
-        h('button', { class: 'hdr-btn', title: '添加记忆', onclick: () => editModal(null, () => renderList(listWrap)) }, ['＋ 添加']),
+        h('button', { class: 'hdr-btn', title: '添加记忆', onclick: () => editModal(null, () => renderList(listWrap)) }, [icon('plus', 15), ' 添加']),
       ]),
     ]),
     h('main', { class: 'settings-body mem-body' }, [

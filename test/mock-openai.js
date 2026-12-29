@@ -98,6 +98,10 @@ const server = http.createServer((req, res) => {
       const long2 = '调度测试次条消息' + '内容填充'.repeat(12);
       return sendAny(res, isGemini, [`[{"speaker":"sam","content":"${long1}"},{"speaker":"dean","content":"${long2}"}]`]);
     }
+    if (model === 'dup-model') {
+      // 同轮完全重复的条目（模型抖动）：客户端应幂等只落一条
+      return sendAny(res, isGemini, ['[{"speaker":"dean","content":"完全相同的重复消息"},{"speaker":"dean","content":"完全相同的重复消息"},{"speaker":"dean","content":"完全相同的重复消息"}]']);
+    }
     if (model === 'fancy-speakers') {
       // 全名/大写/空消息混排：应保留两条有效消息且保持顺序
       return sendAny(res, isGemini, ['[{"speaker":"Sam Winchester","content":"全名回复","emotion":"gentle"},{"speaker":"DEAN","content":""},{"speaker":"sam","content":"小写回复"}]']);

@@ -182,3 +182,47 @@ export function splitPrivateMessages(text) {
   const parts = String(text || '').split('|||').map((s) => s.trim()).filter(Boolean);
   return parts.length ? parts.slice(0, 4) : [];
 }
+
+// ---------- AI 消息形态规范化（日常短信习惯）----------
+// 1) 气泡内换行 → 按行拆成多条独立消息（模型违反「禁换行」时的兜底）
+// 2) 过长消息（>MAX_SPLIT_LEN）→ 按句末标点切分，句子保持完整、短句向后合并（不产生碎片）
+// 3) 同轮内连续完全相同的消息（speaker+content）→ 幂等去重（模型抖动；不针对用户消息）
+const MAX_SPLIT_LEN = 88;
+
+export function normalizeAiMessages(msgs) {
+  const out = [];
+  for (const m of msgs) {
+    const raw = String(m.content || '').replace(/\r/g, '').trim();
+    if (!raw) continue;
+    // 1) 换行拆条
+    let parts = raw.includes('\n')
+      ? raw.split(/\n+/).map((s) => s.trim()).filter(Boolean)
+      : [raw];
+    // 2) 过长按句子拆（保留句末标点；碎片向后合并）
+    const expanded = [];
+    for (const p of parts) {
+      if (p.length <= MAX_SPLIT_LEN) { expanded.push(p); continue; }
+      // 三级切分：句末标点 → 逗号 → 硬包裹（仅在完全无标点时）
+      const units = [];
+      for (const sent of (p.match(/[^。！？!?…；]+[。！？!?…；]*/g) || [p])) {
+        if (sent.length <= MAX_SPLIT_LEN * 1.6) { units.push(sent); continue; }
+        for (const cl of (sent.match(/[^，,]+[，,]?/g) || [sent])) {
+          if (cl.length <= 120) { units.push(cl); continue; }
+          for (let i = 0; i < cl.length; i += MAX_SPLIT_LEN) units.push(cl.slice(i, i + MAX_SPLIT_LEN));
+        }
+      }
+      let buf = '';
+      for (const u of units) {
+        if (buf && (buf + u).length > MAX_SPLIT_LEN) { expanded.push(buf.trim()); buf = u; }
+        else buf += u;
+      }
+      if (buf.trim()) expanded.push(buf.trim());
+    }
+    for (const c of expanded) {
+      const prev = out[out.length - 1];
+      if (prev && prev.speaker === m.speaker && prev.content === c) continue; // 连续重复幂等
+      out.push({ speaker: m.speaker, content: c, ...(m.quoteMessageId ? { quoteMessageId: m.quoteMessageId } : {}) });
+    }
+  }
+  return out.slice(0, 6);
+}

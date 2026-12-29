@@ -145,6 +145,22 @@ export function buildSystemPrompt(opts) {
     L.push(`【聊天节奏】${r.chatRhythm.summary}\n${bullets(r.chatRhythm.rules)}`);
   }
 
+  if (r.messageShape?.rules?.length) {
+    L.push(`【消息形态（严格执行）】${r.messageShape.summary}\n${bullets(r.messageShape.rules)}`);
+  }
+  if (r.languageLogic?.rules?.length) {
+    L.push(`【生活逻辑与口语】${r.languageLogic.summary}\n${bullets(r.languageLogic.rules)}`);
+  }
+  if (r.parentingStyle) {
+    const ps = r.parentingStyle;
+    const mine = speakerId === 'sam' ? ps.sam : speakerId === 'dean' ? ps.dean : null;
+    if (mine) {
+      L.push(`【你对孩子的育儿风格】\n${bullets(mine)}\n共同立场：\n${bullets(ps.together || [])}`);
+    } else {
+      L.push(`【共同育儿（两人风格互补）】\nSam 的风格：\n${bullets(ps.sam)}\nDean 的风格：\n${bullets(ps.dean)}\n共同立场：\n${bullets(ps.together || [])}`);
+    }
+  }
+
   L.push([
     '【上下文一致性（严格执行）】',
     '- 近期对话中的明确事实永远优先于你的默认推测',
@@ -191,7 +207,7 @@ export function buildSystemPrompt(opts) {
     if (quotable.length) {
       L.push(`【可引用消息（如需回应某条具体消息，在其 quoteMessageId 里填对应 id；不引用就省略该字段。只在需要回应特定消息/澄清误会/延续较早话题时使用，别机械引用）】\n${quotable.map((q) => `- ${q.id}｜${q.speaker}｜${q.content}`).join('\n')}`);
     }
-    L.push(`【输出格式（严格遵守）】只输出一个 JSON 数组，不要任何解释、不要代码块：\n[{"speaker":"sam","content":"消息内容","quoteMessageId":"可选，见可引用消息列表"}]\n- speaker 只能是 ${JSON.stringify(allowedSpeakers)} 中的值；绝不替用户（user）说话\n- 本轮输出 1~${maxMessages} 条消息${allowedSpeakers.length > 1 ? '；不是每个人都需要发言，谁自然谁说' : ''}\n- 每条消息是独立的一条短信，不是长篇大论\n- 如果内容与上一轮重复，宁可只回一条短的\n- quoteMessageId 只能取自可引用消息列表里的 id，其他值会被忽略`);
+    L.push(`【输出格式（严格遵守）】只输出一个 JSON 数组，不要任何解释、不要代码块：\n[{"speaker":"sam","content":"消息内容","quoteMessageId":"可选，见可引用消息列表"}]\n- speaker 只能是 ${JSON.stringify(allowedSpeakers)} 中的值；绝不替用户（user）说话\n- 本轮输出 1~${maxMessages} 条消息${allowedSpeakers.length > 1 ? '；不是每个人都需要发言，谁自然谁说' : ''}\n- 每条消息是独立的一条短信，不是长篇大论；content 内严禁换行符，要分条就输出多个数组元素\n- 如果内容与上一轮重复，宁可只回一条短的\n- quoteMessageId 只能取自可引用消息列表里的 id，其他值会被忽略`);
     if (trigger.kind === 'nudge') {
       L.push('【当前情境】用户没有发新消息。你们俩自然地继续聊天：可以开个新话题、接着之前的话头聊、互相吐槽或分享日常，像家人在群里闲聊。可以@到用户（比如喊她吃饭、问她作业写完没），但不强制。输出 2~4 条。'
         + (avoidTopics?.length ? `\n最近已经聊过的主动话题（换一个，别重复）：${avoidTopics.join('；')}` : ''));

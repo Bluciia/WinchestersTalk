@@ -111,3 +111,9 @@ body.skin-classic-ios .messages {
 }
 body.skin-classic-ios .settings-body { background: #e9ebef; }
 body.skin-classic-ios .memory-screen { background: #e9ebef; }
+
+/* 引用与高亮主题色（UI 专项） */
+body.skin-classic-ios {
+  --quote-accent: #2a5fa8;
+  --hl-glow: rgba(42, 95, 168, 0.40);
+}

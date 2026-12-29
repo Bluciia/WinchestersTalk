@@ -124,3 +124,9 @@ body.skin-minimal .memory-screen .chat-header {
   background: #f6f6f8;
   border-bottom: 1px solid var(--border);
 }
+
+/* 引用与高亮主题色（UI 专项） */
+body.skin-minimal {
+  --quote-accent: #007aff;
+  --hl-glow: rgba(0, 122, 255, 0.35);
+}

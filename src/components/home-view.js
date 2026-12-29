@@ -1,5 +1,5 @@
 // 首页：三个聊天入口 + 记忆 / 设置
-import { h, avatarEl, fmtListTime } from './ui.js';
+import { h, avatarEl, fmtListTime, icon } from './ui.js';
 import { getSettings, getChatMeta } from '../settings/state.js';
 import { getMessages } from '../storage/repository.js';
 import { speakerName } from '../chat/canon.js';
@@ -56,8 +56,8 @@ export async function renderHome(container) {
     h('header', { class: 'home-header' }, [
       h('div', { class: 'home-title' }, ['Winchester Family']),
       h('div', { class: 'home-actions' }, [
-        h('button', { class: 'icon-btn', title: '家庭记忆', onclick: () => navigate('#/memory') }, ['🧠']),
-        h('button', { class: 'icon-btn', title: '设置', onclick: () => navigate('#/settings') }, ['⚙️']),
+        h('button', { class: 'icon-btn', title: '家庭记忆', onclick: () => navigate('#/memory') }, [icon('brain', 21)]),
+        h('button', { class: 'icon-btn', title: '设置', onclick: () => navigate('#/settings') }, [icon('settings', 21)]),
       ]),
     ]),
     list,

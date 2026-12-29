@@ -46,7 +46,8 @@ class CDP {
 async function main() {
   const mock = spawn('node', ['test/mock-openai.js'], { env: { ...process.env, MOCK_PORT: String(MOCK_PORT) }, stdio: 'ignore' });
   const app = spawn('node', ['server/server.js'], {
-    env: { ...process.env, OPENAI_API_KEY: 'e2e-test-key', PORT: String(APP_PORT), HOST: '127.0.0.1' },
+    env: { ...process.env, OPENAI_API_KEY: 'e2e-test-key', PORT: String(APP_PORT), HOST: '127.0.0.1',
+           RATE_LIMIT_CHAT_PER_MIN: '300', RATE_LIMIT_MISC_PER_MIN: '600' }, // e2e 全程高频请求，放宽测试实例限流
     stdio: 'ignore',
   });
   const browser = spawn(EDGE, [
@@ -605,6 +606,81 @@ async function main() {
       return document.querySelector('.quote-bar') ? 'bar-shown' : 'no-bar';
     })()`);
     record('UI: 引用回复显示预览条', quoteFlow === 'bar-shown', String(quoteFlow));
+
+    // ---- 场景 17（UI 专项）：引用卡片真内容 + 弹窗定位 + 图标 + 重复幂等 ----
+    const uiFix = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const db = await import('/src/storage/db.js');
+        const st = await import('/src/settings/state.js');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'echo-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        // 造引用消息（真实渲染路径）
+        const seed = await db.addMessage({ chatId: 'sam', speaker: 'sam', content: '被引用的原话内容ABC', ts: Date.now(), status: 'ok' });
+        await c.sendUserMessage('sam', '引用测试消息：这是一条足够长的消息不会触发跳过', { quote: { messageId: seed.id, speaker: 'sam', content: seed.content, ts: seed.ts } });
+        return 'sent';
+      } catch (e) { return 'ERR:' + e.message; }
+    })()`);
+    await navigate(`${APP}/#/chat/sam`);
+    await sleep(800);
+    const quoteCard = await until(`(document.querySelector('.quote-card')?.textContent || '').includes('原话内容ABC') ? 'ok' : document.querySelector('.quote-card')?.textContent || 'no-card'`, 12000);
+    record('场景17: 引用卡片显示真实内容（非[object Promise]）', quoteCard === 'ok', String(quoteCard).slice(0, 40));
+    // 点击引用 → 气泡高亮类挂到 .bubble 上
+    const hlCheck = await text(`(async () => {
+      const card = document.querySelector('.quote-card');
+      if (!card) return 'no-card';
+      card.click();
+      await new Promise(r => setTimeout(r, 600));
+      const hl = document.querySelector('.flash-highlight');
+      return hl ? (hl.classList.contains('bubble') || hl.tagName === 'DIV' ? hl.className : 'unknown') : 'no-highlight';
+    })()`);
+    record('场景17: 点击引用整条气泡高亮', String(hlCheck).includes('bubble'), String(hlCheck).slice(0, 40));
+    // 弹窗在输入行上方且全宽（不被挤到左侧）
+    await text(`(() => {
+      const ta = document.querySelector('.composer-input');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, '@');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return 'typed';
+    })()`);
+    const menuPos = await until(`(async () => {
+      const menu = document.querySelector('.mention-menu');
+      if (!menu) return '';
+      const r = menu.getBoundingClientRect();
+      const input = document.querySelector('.composer-input').getBoundingClientRect();
+      const vw = window.innerWidth;
+      return JSON.stringify({ w: Math.round(r.width), left: Math.round(r.left), above: r.bottom <= input.top + 4, inView: r.left >= 0 && r.right <= vw });
+    })()`, 8000);
+    let menuOk = false;
+    let menuDetail = String(menuPos);
+    try {
+      const j = JSON.parse(menuPos);
+      menuOk = j.above && j.inView && j.w > 200;
+      menuDetail = `宽${j.w} 在输入上方:${j.above} 视口内:${j.inView}`;
+    } catch { /* 保持 */ }
+    record('场景17: @菜单在输入行上方且不越界', menuOk, menuDetail);
+    // 同轮重复幂等：mock 返回重复条目只落一条
+    const dupTest = await text(`(async () => {
+      const st = await import('/src/settings/state.js');
+      const c = await import('/src/chat/controller.js');
+      const db = await import('/src/storage/db.js');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'dup-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      await c.sendUserMessage('group', '重复幂等测试：这句话足够长不会触发跳过');
+      await new Promise(res => { const u = c.onControllerEvent(e => { if (e.type === 'round-end' && e.chatId === 'group') { u(); res(); } }); setTimeout(res, 25000); });
+      const msgs = (await db.getMessages('group')).filter(m => m.speaker === 'dean' && m.content === '完全相同的重复消息');
+      await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+      return msgs.length + '|ok';
+    })()`);
+    record('场景17: 同轮重复条目幂等（只落一条）', String(dupTest).startsWith('1|'), '结果=' + String(dupTest).slice(0, 80));
+    // 图标无 Emoji（功能性按钮）
+    const iconCheck = await text(`(() => {
+      const btns = [...document.querySelectorAll('.hdr-btn, .icon-btn')];
+      const emojiRe = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{2B00}-\u{2BFF}]/u;
+      const bad = btns.filter(b => emojiRe.test(b.textContent));
+      return JSON.stringify({ total: btns.length, bad: bad.length, sample: bad.slice(0,2).map(b => b.textContent.trim().slice(0,10)) });
+    })()`);
+    let iconOk = false;
+    try { const j = JSON.parse(iconCheck); iconOk = j.bad === 0; } catch { /* */ }
+    record('场景17: 功能按钮无 Emoji 图标', iconOk, String(iconCheck).slice(0, 60));
 
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);

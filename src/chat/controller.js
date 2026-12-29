@@ -2,7 +2,7 @@
 import { getMessages, addMessage, updateMessage, del, newId } from '../storage/repository.js';
 import { getSettings, getChatMeta, updateChatMeta } from '../settings/state.js';
 import { buildRoundContext } from './prompt.js';
-import { parseGroupMessages, splitPrivateMessages } from './parse.js';
+import { parseGroupMessages, splitPrivateMessages, normalizeAiMessages } from './parse.js';
 import { streamChat } from './response.js';
 import { pickMemories } from '../memory/store.js';
 import { maybeExtract } from '../memory/extract.js';
@@ -344,6 +344,8 @@ export async function runRound(chatId, trigger) {
           throw new Error(`模型输出无法解析为合法消息（已自动重试一次）。可在设置中换模型后点重试。原始错误：${e2.message}`);
         }
       }
+      // 形态规范化：换行拆条 / 过长按句拆 / 同轮连续重复幂等去重
+      msgs = normalizeAiMessages(msgs);
       emit('typing', { chatId, speaker: null });
       // 让位基准：只对【本轮生成期间】新到的用户消息让位（startedAt 在排队等待之后，
       // 因此排队在前面的用户消息不会误杀本轮——它们会正常先后各自生成）
@@ -383,7 +385,10 @@ export async function runRound(chatId, trigger) {
       let persistedSegs = 0;
       let openSeg = '';
       const handleFull = async (full) => {
-        const parts = String(full).split('|||');
+        // 先按 ||| 拆，再对每段做形态规范化（换行/过长拆条、连续去重）
+        const rawParts = String(full).split('|||').map((x) => x.trim()).filter(Boolean);
+        const parts = normalizeAiMessages(rawParts.map((c) => ({ speaker, content: c }))).map((m) => m.content);
+        parts.forEach((_, i) => { if (!parts[i]) parts[i] = rawParts[i] || ''; });
         while (persistedSegs < parts.length - 1) {
           const seg = (parts[persistedSegs] || '').trim();
           if (seg) {
@@ -410,6 +415,7 @@ export async function runRound(chatId, trigger) {
       });
       await handleFull(text);
       emit('typing', { chatId, speaker: null });
+      openSeg = normalizeAiMessages([{ speaker, content: openSeg }]).map((m) => m.content)[0] || '';
       if (openSeg.trim()) {
         const saved = await addMessage({
           chatId, speaker, content: openSeg.trim(), ts: Date.now(), status: 'ok',

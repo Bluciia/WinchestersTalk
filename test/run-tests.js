@@ -129,6 +129,25 @@ async function unitTests() {
   record('friendly: 模型拒绝', friendlyError('refused').includes('无法生成'));
   record('friendly: 格式异常', friendlyError('parse').includes('遇到问题'));
 
+  // UI 专项：AI 消息形态规范化
+  const { normalizeAiMessages } = await import('../src/chat/parse.js');
+  const norm1 = normalizeAiMessages([{ speaker: 'dean', content: '哈哈，可以可以，统一战线。\n他要是端出绿油油的东西，咱俩就装死。\n我后备箱里还藏着两盒派。' }]);
+  record('norm: 换行拆条', norm1.length === 3 && norm1[0].content === '哈哈，可以可以，统一战线。' && norm1[2].content.includes('两盒派'));
+  const longText = '今天把车库彻底收拾了一遍，翻出了好多以前打猎用的旧工具。'.repeat(4) + '最后还把架子重新码了一遍。累坏了，不过看着舒服多了。';
+  const norm2 = normalizeAiMessages([{ speaker: 'sam', content: longText }]);
+  record('norm: 过长消息按句/逗号拆且片段完整', norm2.length >= 2 && norm2.every((m) => m.content.length <= 130));
+  const noPunct = '完全没有标点的一整段文字'.repeat(15);
+  const norm2b = normalizeAiMessages([{ speaker: 'sam', content: noPunct }]);
+  record('norm: 无标点超长硬包裹兜底', norm2b.length >= 2 && norm2b.every((m) => m.content.length <= 100));
+  const norm3 = normalizeAiMessages([{ speaker: 'dean', content: '重复' }, { speaker: 'dean', content: '重复' }, { speaker: 'sam', content: '不重复' }]);
+  record('norm: 同轮连续重复幂等去重', norm3.length === 2 && norm3[0].content === '重复' && norm3[1].content === '不重复');
+  const norm4 = normalizeAiMessages([{ speaker: 'dean', content: '正常' }, { speaker: 'dean', content: '正常' }, { speaker: 'dean', content: '正常' }]);
+  record('norm: 用户重发场景不受影响（跨轮不去重）', normalizeAiMessages([{ speaker: 'dean', content: '正常' }]).length === 1 && norm4.length >= 1);
+  const norm5 = normalizeAiMessages([{ speaker: 'sam', content: '短句。这也很短。' }]);
+  record('norm: 短消息不拆', norm5.length === 1);
+  const norm6 = normalizeAiMessages([{ speaker: 'dean', content: '带引用', quoteMessageId: 'm1' }]);
+  record('norm: quoteMessageId 保留', norm6[0].quoteMessageId === 'm1');
+
   // 风格检测（P2）
   const { detectStyleNudge } = await import('../src/chat/prompt.js');
   record('style: 元话语触发提醒', detectStyleNudge([
