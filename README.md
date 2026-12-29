@@ -71,6 +71,11 @@ npm run build    # 生成 dist/winchester-family.html（约 180KB，一个文件
 
 **当前架构：前端 GitHub Pages + 后端 Netlify Functions（迁移设置、数据迁移与回滚见 [DEPLOY.md](DEPLOY.md)）。**
 
+> **📱 日常使用请访问（推荐入口）：https://bluciia.github.io/WinchestersTalk/**
+> Pages 承担全部静态托管（公开仓库免费、不限量）；Netlify 只保留 `/api/*`（AI 请求中继 + 服务端密钥），
+> 以降低 Netlify Credits 消耗。旧 Netlify 域名仍可访问（互为回滚），但**两边浏览器存储互相独立**——
+> 切换入口前请先在旧站「设置 → 数据管理 → 导出」，再到 Pages 站导入（详见 DEPLOY.md）。
+
 <details>
 <summary>备用：自有服务器部署（VPS/Nginx）</summary>
 

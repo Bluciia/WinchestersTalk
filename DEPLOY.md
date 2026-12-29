@@ -2,6 +2,14 @@
 
 > **当前架构（2026-12-28 起）**：前端 = GitHub Pages（公开仓库，Actions 自动构建部署）；
 > 后端 = Netlify Functions（保留原有站点，仅作 API）。Netlify 原站同时保留为回滚入口。
+>
+> **✅ 2026-12-29 E2 迁移验证通过（线上实测）**：
+> - 日常访问入口（推荐）：**https://bluciia.github.io/WinchestersTalk/**
+> - API（Netlify 保留职责，仅 /api/*）：**https://winchesterstalk.netlify.app**
+> - 已验证：CORS 预检与响应均放行 `https://bluciia.github.io`（ACCESS_TOKEN 鉴权下 401 正常）；
+>   子路径下 manifest/SW/IndexedDB/模块加载全部正常（线上无头浏览器 10/10 冒烟）；
+>   前端无硬编码域名；Key 与令牌不出现在任何公开构建产物中。
+> - Netlify 静态站点原样保留：旧域名可访问、可回滚，但其浏览器存储与新域名互相独立。
 
 ## ⚡ Pages 迁移一次性设置
 
@@ -12,7 +20,7 @@
 3. push 到 main → Actions 自动构建（`tools/build-public.mjs` + API 地址注入）并部署
 4. **Netlify 环境变量确认**（Site configuration → Environment variables）：
    - `ACCESS_TOKEN`（必须——仓库公开后这是防滥用的唯一闸门）
-   - `ALLOWED_ORIGINS` = `https://<用户名>.github.io`（Pages 域名；多个用逗号分隔，可同时保留 Netlify 域名）
+   - `ALLOWED_ORIGINS` = Pages 域名（本项目实测值：`https://bluciia.github.io`；多个用逗号分隔，可同时保留 Netlify 域名）
    - AI 服务商 Key（ZHIPU_API_KEY 等）
    - 改完点 Deploys → Trigger deploy
 5. 手机打开 Pages 网址 → 设置页「访问令牌」填 ACCESS_TOKEN → 测试连接
