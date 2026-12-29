@@ -10,7 +10,7 @@ export const EXPECTED_SERVER_VERSION = '2026-12-29.4';
 
 // 前端构建版本（与 sw.js 的 CACHE_VERSION 编号同步 bump；启动日志与设置页可见，
 // 用于确认线上浏览器实际运行的代码版本——排查「改了但没生效」类缓存问题）。
-export const APP_VERSION = '2026-12-29.6';
+export const APP_VERSION = '2026-12-29.7';
 
 function normalize(v) {
   return String(v || '').trim().replace(/\/+$/, '');

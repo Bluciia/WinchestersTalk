@@ -166,11 +166,29 @@ body {
 .msg-row { display: flex; align-items: flex-end; gap: 7px; }
 .msg-row.mine { justify-content: flex-end; }
 
-.msg-row .avatar { flex: none; border-radius: 9px; object-fit: cover; margin-bottom: 14px; }
+/* 左侧消息：两列网格（头像列 + 内容列）。
+   发信人名是行级元素、占内容列第一行——不参与头像的对齐基准，
+   因此头像顶部与气泡顶部严格对齐（名字悬在气泡上方）。 */
+.msg-row.other {
+  display: grid;
+  grid-template-columns: var(--msg-avatar-size, 34px) minmax(0, 1fr);
+  column-gap: 7px;
+  row-gap: 0;
+  align-items: start;
+}
+.msg-row.other .msg-sender { grid-column: 2; grid-row: 1; }
+.msg-row.other .avatar { grid-column: 1; grid-row: 2; }
+.msg-row.other .msg-stack { grid-column: 2; grid-row: 2; }
+
+.msg-row .avatar { flex: none; border-radius: 9px; object-fit: cover; }
+.msg-row:not(.other) .avatar { margin-bottom: 14px; }
 /* 默认（iMessage 系）皮肤：只显示群聊中对方头像；用户头像与私聊头像隐藏 */
 .msg-row.mine .avatar { display: none; }
 .chat-screen[data-chat='sam'] .msg-row.other .avatar,
 .chat-screen[data-chat='dean'] .msg-row.other .avatar { display: none; }
+/* 私聊里头像隐藏（经典皮肤）：头像列折叠为 0，不占位 */
+.chat-screen[data-chat='sam'] .msg-row.other,
+.chat-screen[data-chat='dean'] .msg-row.other { grid-template-columns: 0 minmax(0, 1fr); column-gap: 0; }
 
 .msg-stack { display: flex; flex-direction: column; max-width: 78%; min-width: 0; }
 
@@ -277,10 +295,23 @@ body {
   align-items: flex-end;
   gap: 8px;
   padding: 8px 10px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* 输入框外层包装才是 flex 子项：弹性填充由它承担（曾缺失规则，
+   导致输入框按 textarea 默认 cols 宽渲染、行右侧留出大片空白） */
+.input-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
 }
 
 .composer-input {
   flex: 1;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   resize: none;
   border: none;
   border-radius: 18px;
@@ -296,7 +327,7 @@ body {
 }
 
 .send-btn {
-  flex: none;
+  flex: 0 0 auto;
   width: 58px;
   height: 38px;
   border-radius: 9px;

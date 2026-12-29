@@ -83,7 +83,6 @@ function renderMessageEl(m, chatId) {
   const isGroup = chatId === 'group';
   const hidden = Boolean(m.meta?.hidden);
   const stack = h('div', { class: 'msg-stack' });
-  if (!mine && isGroup) stack.append(h('div', { class: 'msg-sender' }, [speakerLabel(m.speaker)]));
   // 引用卡片：实时解析原消息；已删除则显示提示；点击定位
   const q = m.meta?.quote;
   if (q && q.messageId && !hidden) {
@@ -103,6 +102,8 @@ function renderMessageEl(m, chatId) {
     `${fmtTime(m.ts)}${m.editedAt ? ' · 已编辑' : ''}`,
   ]));
   const row = h('div', { class: `msg-row ${mine ? 'mine' : 'other'} sp-${m.speaker}`, dataset: { id: m.id } });
+  // 发信人名在行级（网格内容列第一行）：头像顶部与气泡顶部对齐，名字只占内容列上方
+  if (!mine && isGroup) row.append(h('div', { class: 'msg-sender' }, [speakerLabel(m.speaker)]));
   if (!mine) row.append(avatarEl(m.speaker, 34));
   row.append(stack);
   if (mine) row.append(avatarEl('user', 34));
@@ -321,14 +322,16 @@ function setTyping(speaker) {
     return;
   }
   if (!view.typingEl) {
-    view.typingEl = h('div', { class: `msg-row other typing-row sp-${speaker}` });
+    const row = h('div', { class: `msg-row other typing-row sp-${speaker}` });
     const stack = h('div', { class: 'msg-stack' });
-    if (view.chatId === 'group') stack.append(h('div', { class: 'msg-sender' }, [speakerLabel(speaker)]));
     stack.append(h('div', { class: 'bubble typing-bubble' }, [
       h('span', { class: 'dot' }), h('span', { class: 'dot' }), h('span', { class: 'dot' }),
     ]));
-    if (view.chatId === 'group') view.typingEl.append(avatarEl(speaker, 34));
-    view.typingEl.append(stack);
+    // 与 renderMessageEl 相同的行级结构：名字占内容列第一行，头像与气泡同排
+    if (view.chatId === 'group') row.append(h('div', { class: 'msg-sender' }, [speakerLabel(speaker)]));
+    row.append(avatarEl(speaker, 34));
+    row.append(stack);
+    view.typingEl = row;
     view.msgArea.append(view.typingEl);
   } else {
     // 更新正在输入的人（群聊中换人）

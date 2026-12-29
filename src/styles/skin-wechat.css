@@ -24,6 +24,7 @@ body.skin-wechat {
   --quote-text: #888888;
   --hl-glow: rgba(87, 107, 149, 0.35);
   --badge-bg: #fa5151;
+  --msg-avatar-size: 40px; /* 左侧行网格的头像列宽 & 气泡尖角锚点 */
 }
 
 /* ---------- 顶部导航：浅灰扁平，无阴影 ---------- */
@@ -58,6 +59,7 @@ body.skin-wechat .messages {
   gap: 10px;
 }
 body.skin-wechat .msg-row { gap: 9px; align-items: flex-start; }
+body.skin-wechat .msg-row.other { row-gap: 0; } /* 名字行与气泡间距由 msg-sender 自身 margin 控制 */
 body.skin-wechat .msg-stack { max-width: 74%; }
 
 /* 头像：双方都显示（对方左、自己右），方形圆角 6px，40px */
@@ -67,6 +69,12 @@ body.skin-wechat .msg-row .avatar {
   height: 40px !important;
   border-radius: 6px !important;
   margin: 0 !important;
+}
+/* 微信皮肤私聊也显示头像：恢复头像列宽度（经典皮肤在私聊折叠该列） */
+body.skin-wechat .chat-screen[data-chat='sam'] .msg-row.other,
+body.skin-wechat .chat-screen[data-chat='dean'] .msg-row.other {
+  grid-template-columns: var(--msg-avatar-size, 40px) minmax(0, 1fr);
+  column-gap: 9px;
 }
 /* 用户消息右对齐：base.css 已有 .msg-row.mine { justify-content: flex-end } */
 /* DOM 顺序 [stack, avatar] → 视觉 [绿气泡, 用户头像]（正确的微信 outgoing 布局） */
@@ -95,14 +103,15 @@ body.skin-wechat .msg-row.mine .bubble {
 /* 撤回/隐藏消息不加尖角 */
 body.skin-wechat .bubble.bubble-hidden::before,
 body.skin-wechat .bubble.bubble-hidden::after { display: none; }
-/* 微信经典气泡尖角：位于气泡垂直居中，指向头像侧，颜色继承气泡背景 */
+/* 微信经典气泡尖角：锚定头像垂直中部（头像顶部与气泡顶部对齐，故 = 头像半高），
+   多行气泡时尖角不跟到气泡中部——始终指向头像中心 */
 body.skin-wechat .msg-row.other .bubble,
 body.skin-wechat .msg-row.mine .bubble { position: relative; }
-/* 左侧（收到消息）：白色三角朝左指向头像，垂直居中 */
+/* 左侧（收到消息）：白色三角朝左指向头像中心 */
 body.skin-wechat .msg-row.other .bubble::before {
   content: '';
   position: absolute;
-  top: 50%;
+  top: calc(var(--msg-avatar-size, 40px) / 2);
   left: -6px;
   transform: translateY(-50%);
   width: 0;
