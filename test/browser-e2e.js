@@ -771,6 +771,51 @@ async function main() {
     })()`);
     record('场景18: 消息菜单→黑名单弹窗预填内容', menuHasBL === 'prefilled', String(menuHasBL).slice(0, 30));
 
+    // ---- 场景 19（紧急）：极端重复消息防护 ----
+    await navigate(`${APP}/#/chat/dean`);
+    await sleep(500);
+    const floodGroup = await text(`(async () => {
+      try {
+        const c = await import('/src/chat/controller.js');
+        const st = await import('/src/settings/state.js');
+        const db = await import('/src/storage/db.js');
+        // 群聊：6条完全相同
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'flood-dup', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        await navigate2group();
+        await c.sendUserMessage('group', '洪泛测试：这句话足够长不会触发跳过分支的哦');
+        await new Promise(res => { const u = c.onControllerEvent(e => { if (e.type === 'round-end' && e.chatId === 'group') { u(); res(); } }); setTimeout(res, 30000); });
+        const gMsgs = (await db.getMessages('group')).filter(m => m.speaker === 'dean' && m.content === '没生气，就是不想你小小年纪就学我这套');
+        // 私聊：流式 ||| 重复
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'flood-priv', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        await c.sendUserMessage('dean', '洪泛私聊测试消息');
+        await new Promise(res => { const u = c.onControllerEvent(e => { if (e.type === 'round-end' && e.chatId === 'dean') { u(); res(); } }); setTimeout(res, 30000); });
+        const dMsgs = (await db.getMessages('dean')).filter(m => m.speaker === 'dean' && m.content === '重复内容');
+        await st.saveSettings({ apiPrefs: { provider: 'openai', model: 'group-model', baseUrl: 'http://127.0.0.1:4331/v1' } });
+        return JSON.stringify({ group: gMsgs.length, priv: dMsgs.length });
+      } catch (e) { return 'ERR:' + e.message; }
+      async function navigate2group() { /* 在 text() 上下文中无法导航，直接用模块 */ }
+    })()`);
+    let floodOk = false;
+    let floodDetail = String(floodGroup);
+    try {
+      const j = JSON.parse(floodGroup);
+      floodOk = j.group === 1 && j.priv === 1;
+      floodDetail = '群聊6条完全相同→落库' + j.group + '条 | 私聊|||重复→落库' + j.priv + '条';
+    } catch { /* */ }
+    record('场景19: 极端重复防护（6条相同/|||洪泛）', floodOk, floodDetail);
+
+    // 用户连发相同消息不受影响
+    const sameSend = await text(`(async () => {
+      const c = await import('/src/chat/controller.js');
+      const db = await import('/src/storage/db.js');
+      const r1 = await c.sendUserMessage('sam', '相同消息测试');
+      const r2 = await c.sendUserMessage('sam', '相同消息测试');
+      await new Promise(res => { let n=0; const u = c.onControllerEvent(e => { if (e.type==='round-end'&&e.chatId==='sam'){n++;if(n>=2){u();res();}} }); setTimeout(res,40000); });
+      const msgs = (await db.getMessages('sam')).filter(m => m.speaker === 'user' && m.content === '相同消息测试');
+      return String(msgs.length);
+    })()`);
+    record('场景19: 用户连发相同消息不受幂等影响', sameSend === '2', '落库=' + sameSend + '条（应为2）');
+
     const passed = results.filter((r) => r.ok).length;
     console.log(`\n═══ 端到端验收：${passed}/${results.length} 通过 ═══\n`);
     if (passed < results.length) process.exitCode = 1;

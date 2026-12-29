@@ -174,7 +174,7 @@ export function parseMemoryJSON(raw) {
       });
     }
   }
-  return out.slice(0, 6);
+  return out.slice(0, 4);
 }
 
 // 私聊连发消息：用 ||| 分隔
@@ -192,7 +192,8 @@ const MAX_SPLIT_LEN = 88;
 export function normalizeAiMessages(msgs) {
   const out = [];
   for (const m of msgs) {
-    const raw = String(m.content || '').replace(/\r/g, '').trim();
+    // Unicode NFC 归一化：合并组合字符、统一不可见变体（防模型输出的隐形差异绕过 ===）
+    const raw = String(m.content || '').replace(/\r/g, '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF\u2060]/g, '').trim();
     if (!raw) continue;
     // 1) 换行拆条
     let parts = raw.includes('\n')
@@ -224,5 +225,5 @@ export function normalizeAiMessages(msgs) {
       out.push({ speaker: m.speaker, content: c, ...(m.quoteMessageId ? { quoteMessageId: m.quoteMessageId } : {}) });
     }
   }
-  return out.slice(0, 6);
+  return out.slice(0, 4);
 }

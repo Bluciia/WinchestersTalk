@@ -136,7 +136,23 @@ function setupOfflineIndicator() {
 function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
-  navigator.serviceWorker.register('sw.js').catch(() => { /* 静默：不影响功能 */ });
+  navigator.serviceWorker.register('sw.js')
+    .then((reg) => {
+      // SW 有新版本时强制刷新页面（消除旧 JS 缓存导致的 bug 复发）
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (nw) {
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+              console.info('[sw] 新版本已就绪，刷新页面以应用');
+              // 自动刷新（确保用户始终跑最新代码，不再需要手动清缓存）
+              setTimeout(() => location.reload(), 100);
+            }
+          });
+        }
+      });
+    })
+    .catch(() => { /* 静默 */ });
 }
 
 setupViewport();

@@ -98,6 +98,15 @@ const server = http.createServer((req, res) => {
       const long2 = '调度测试次条消息' + '内容填充'.repeat(12);
       return sendAny(res, isGemini, [`[{"speaker":"sam","content":"${long1}"},{"speaker":"dean","content":"${long2}"}]`]);
     }
+    if (model === 'flood-dup') {
+      // 极端场景：返回6条完全相同的消息
+      const m = JSON.stringify({speaker:'dean',content:'没生气，就是不想你小小年纪就学我这套'});
+      return sendAny(res, isGemini, ['[' + Array(6).fill(m).join(',') + ']']);
+    }
+    if (model === 'flood-priv') {
+      // 私聊极端场景：流式输出重复 ||| 分段
+      return sendAny(res, isGemini, ['重复内容|||重复内容|||重复内容|||重复内容|||重复内容|||重复内容']);
+    }
     if (model === 'bl-violate') {
       // 默认返回含违禁表达的 JSON；看到 BLACKLIST-RETRY 标记后返回干净内容
       if (String(sys).includes('BLACKLIST-RETRY')) {

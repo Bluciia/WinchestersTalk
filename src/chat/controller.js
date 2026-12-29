@@ -36,6 +36,29 @@ export function _debugInfo() {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+// 消息落库最终防线：requestId 幂等 + 2 秒内同 speaker+content 防抖
+// 不管上游调度/解析/重试出什么问题，这里保证不重复入库
+async function saveAiMessage(chatId, msgData, turnSavedKeys, recentSaveTimes, diag) {
+  const key = `${msgData.speaker}:${String(msgData.content).normalize('NFC').trim().slice(0, 200)}`;
+  // 1) 同轮幂等：同一 requestId 已保存过完全相同的内容 → 跳过
+  if (turnSavedKeys.has(key)) {
+    if (diag) diag.dedupSkipped = (diag.dedupSkipped || 0) + 1;
+    console.debug('[wf-idem] 同轮重复跳过:', key.slice(0, 50));
+    return null;
+  }
+  // 2) 跨轮防抖：2 秒内同 speaker+content → 跳过（用户真的连发相同消息不受影响：
+  //    用户消息不走此函数；AI 角色在 2 秒内不会合理地重发完全相同的消息）
+  const lastSave = recentSaveTimes.get(key);
+  if (lastSave && Date.now() - lastSave < 2000) {
+    if (diag) diag.dedupSkipped = (diag.dedupSkipped || 0) + 1;
+    console.debug('[wf-idem] 2秒内重复跳过:', key.slice(0, 50));
+    return null;
+  }
+  turnSavedKeys.add(key);
+  recentSaveTimes.set(key, Date.now());
+  return await addMessage(msgData);
+}
+
 const REPAIR_INSTRUCTION = '你上一次的输出不是合法的 JSON 数组，或发言者不在允许范围内。请重新输出：只输出一个 JSON 数组，形如 [{"speaker":"...","content":"..."}]，speaker 只能在允许值内，不要任何其他文字、解释或代码块。';
 
 // ---------- 请求调度：按会话（conversationId）串行化 ----------
@@ -274,8 +297,11 @@ export async function runRound(chatId, trigger) {
   const viewer = isGroup ? 'group' : chatId;
   const turnId = trigger.turnId || newId('turn');
   const startedAt = Date.now();
+  const requestId = newId('req');
+  const turnSavedKeys = new Set(); // 本轮已落库的 speaker+content 集合（requestId 级幂等）
+  const recentSaveTimes = new Map(); // speaker+content -> 上次保存时间（跨轮 2 秒防抖）
   const diag = {
-    requestId: newId('req'),
+    requestId,
     conversationId: chatId,
     turnId,
     kind: trigger.kind,
@@ -395,10 +421,11 @@ export async function runRound(chatId, trigger) {
           const orig = quotableMap.get(m.quoteMessageId);
           if (orig) aiQuote = { messageId: orig.id, speaker: orig.speaker, content: String(orig.content).slice(0, 200), ts: orig.ts };
         }
-        const saved = await addMessage({
+        const saved = await saveAiMessage(chatId, {
           chatId, speaker: m.speaker, content: m.content, ts: Date.now(), status: 'ok',
-          meta: { turnId, requestId: diag.requestId, ...(aiQuote ? { quote: aiQuote } : {}) },
-        });
+          meta: { turnId, requestId, ...(aiQuote ? { quote: aiQuote } : {}) },
+        }, turnSavedKeys, recentSaveTimes, diag);
+        if (!saved) continue; // 幂等跳过
         if (aiQuote) quotableMap.set(saved.id, saved);
         emit('typing', { chatId, speaker: null });
         emit('message-added', { chatId, message: saved });
@@ -419,10 +446,11 @@ export async function runRound(chatId, trigger) {
         while (persistedSegs < parts.length - 1) {
           const seg = (parts[persistedSegs] || '').trim();
           if (seg) {
-            const saved = await addMessage({
+            const saved = await saveAiMessage(chatId, {
               chatId, speaker, content: seg, ts: Date.now(), status: 'ok',
-              meta: { turnId, requestId: diag.requestId },
-            });
+              meta: { turnId, requestId },
+            }, turnSavedKeys, recentSaveTimes, diag);
+            if (!saved) { persistedSegs++; continue; }
             emit('message-added', { chatId, message: saved });
             roundMsgs.push(saved);
             await notifyArrival(chatId, saved);
@@ -463,13 +491,15 @@ export async function runRound(chatId, trigger) {
         }
       }
       if (openSeg.trim()) {
-        const saved = await addMessage({
+        const saved = await saveAiMessage(chatId, {
           chatId, speaker, content: openSeg.trim(), ts: Date.now(), status: 'ok',
-          meta: { turnId, requestId: diag.requestId },
-        });
-        emit('message-added', { chatId, message: saved });
-        roundMsgs.push(saved);
-        await notifyArrival(chatId, saved);
+          meta: { turnId, requestId },
+        }, turnSavedKeys, recentSaveTimes, diag);
+        if (saved) {
+          emit('message-added', { chatId, message: saved });
+          roundMsgs.push(saved);
+          await notifyArrival(chatId, saved);
+        }
       }
       if (!roundMsgs.length) throw new Error('模型返回了空内容');
     }
@@ -489,6 +519,9 @@ export async function runRound(chatId, trigger) {
       .catch(() => {});
     maybeSummarize(chatId).catch(() => {});
     if (!diag.result) diag.result = `ok:${roundMsgs.length}`;
+  diag.savedIds = roundMsgs.map((m) => m.id);
+  diag.savedCount = roundMsgs.length;
+  if (diag.dedupSkipped) console.info(`[wf-gen] ${requestId} 保存 ${roundMsgs.length} 条，幂等跳过 ${diag.dedupSkipped} 条重复`);
   } catch (e) {
     const aborted = ac.signal.aborted;
     // 错误分类：气泡里只放友好文案，技术详情进 meta + 控制台（P3）
@@ -498,7 +531,7 @@ export async function runRound(chatId, trigger) {
     const sysMsg = await addMessage({
       chatId, speaker: 'system', content: friendly,
       ts: Date.now(), status: aborted ? 'info' : 'error',
-      meta: { errorCode: code, errorDetail: String(e.message || '').slice(0, 800), turnId, requestId: diag.requestId },
+      meta: { errorCode: code, errorDetail: String(e.message || '').slice(0, 800), turnId, requestId: requestId },
     });
     emit('typing', { chatId, speaker: null });
     emit('stream-delta', { chatId, speaker: null, text: '' });
