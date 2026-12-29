@@ -68,8 +68,8 @@ body.skin-wechat .msg-row .avatar {
   border-radius: 6px !important;
   margin: 0 !important;
 }
-# 用户消息右对齐：base.css 已有 .msg-row.mine { justify-content: flex-end }
-# DOM 顺序 [stack, avatar] → 视觉 [绿气泡, 用户头像]（正确的微信 outgoing 布局）
+/* 用户消息右对齐：base.css 已有 .msg-row.mine { justify-content: flex-end } */
+/* DOM 顺序 [stack, avatar] → 视觉 [绿气泡, 用户头像]（正确的微信 outgoing 布局） */
 
 /* 气泡：白/绿，8px 圆角，扁平无描边无阴影 */
 body.skin-wechat .msg-row.other .bubble {
@@ -95,38 +95,34 @@ body.skin-wechat .msg-row.mine .bubble {
 /* 撤回/隐藏消息不加尖角 */
 body.skin-wechat .bubble.bubble-hidden::before,
 body.skin-wechat .bubble.bubble-hidden::after { display: none; }
-/* 微信经典气泡尖角：CSS border 三角，颜色继承气泡背景 */
-/* 左侧（收到消息）：白色三角朝左指向头像 */
-body.skin-wechat .msg-row.other .bubble {
-  border-top-left-radius: 4px;
-  position: relative;
-}
+/* 微信经典气泡尖角：位于气泡垂直居中，指向头像侧，颜色继承气泡背景 */
+body.skin-wechat .msg-row.other .bubble,
+body.skin-wechat .msg-row.mine .bubble { position: relative; }
+/* 左侧（收到消息）：白色三角朝左指向头像，垂直居中 */
 body.skin-wechat .msg-row.other .bubble::before {
   content: '';
   position: absolute;
-  top: 0;
+  top: 50%;
   left: -6px;
+  transform: translateY(-50%);
   width: 0;
   height: 0;
-  border-top: 6px solid var(--bubble-in);
-  border-left: 6px solid transparent;
-  border-bottom: 0 solid transparent;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  border-right: 6px solid var(--bubble-in);
 }
-/* 右侧（用户消息）：绿色三角朝右指向头像 */
-body.skin-wechat .msg-row.mine .bubble {
-  border-top-right-radius: 4px;
-  position: relative;
-}
+/* 右侧（用户消息）：绿色三角朝右指向头像，垂直居中 */
 body.skin-wechat .msg-row.mine .bubble::after {
   content: '';
   position: absolute;
-  top: 0;
+  top: 50%;
   right: -6px;
+  transform: translateY(-50%);
   width: 0;
   height: 0;
-  border-top: 6px solid var(--bubble-out);
-  border-right: 6px solid transparent;
-  border-bottom: 0 solid transparent;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  border-left: 6px solid var(--bubble-out);
 }
 
 /* 时间戳：隐藏逐条时间，靠日期分隔承担时间信息 */
